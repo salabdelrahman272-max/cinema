@@ -1,0 +1,19 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "taaloub-arnoba-cinema",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "observability": { "enabled": true }
+  // الأسرار بتتحط من الداشبورد أو بـ: npx wrangler secret put CINEMA_PASS
+  //   CINEMA_PASS, HB_API_KEY, (اختياري) TURN_KEY_ID, TURN_KEY_API_TOKEN, HB_PROFILE_ID, ALLOWED_ORIGINS
+}

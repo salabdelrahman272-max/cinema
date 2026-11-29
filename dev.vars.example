@@ -1,0 +1,5 @@
+# انسخ الملف ده لـ .dev.vars عشان تشغّل السيرفر محلياً
+CINEMA_PASS=change-me
+HB_API_KEY=your-hyperbeam-key
+# TURN_KEY_ID=
+# TURN_KEY_API_TOKEN=

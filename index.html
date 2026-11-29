@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#120b1a">
+  <meta name="description" content="سينما تعلوب وأرنوبة — نتفرج سوا في نفس اللحظة">
+  <title>سينما تعلوب وأرنوبة</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&family=Lalezar&display=swap" rel="stylesheet">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <pattern id="plaid" width="10" height="10" patternUnits="userSpaceOnUse">
+        <rect width="10" height="10" fill="#c8344f"/>
+        <rect width="10" height="3" y="3.5" fill="#8f1f38"/>
+        <rect width="3" height="10" x="3.5" fill="#8f1f38" opacity=".8"/>
+        <rect width="10" height=".8" y="8" fill="#ffd27a" opacity=".6"/>
+      </pattern>
+    </defs>
+    <symbol id="bunny" viewBox="0 0 120 140">
+      <ellipse cx="60" cy="134" rx="34" ry="5" fill="#000" opacity=".25"/>
+      <path d="M36 92h48l10 38H26z" fill="url(#plaid)"/>
+      <path d="M36 92h48l2 8H34z" fill="#fff" opacity=".18"/>
+      <ellipse cx="60" cy="56" rx="34" ry="31" fill="#fbf6f4"/>
+      <path d="M30 46c-14 4-20 26-16 44 3 10 12 8 14 0 3-14 6-28 10-38z" fill="#f3e9e7"/>
+      <path d="M90 46c14 4 20 26 16 44-3 10-12 8-14 0-3-14-6-28-10-38z" fill="#f3e9e7"/>
+      <path d="M21 62c-2 9-1 18 2 24" stroke="#f6c8d2" stroke-width="5" stroke-linecap="round" fill="none"/>
+      <path d="M99 62c2 9 1 18-2 24" stroke="#f6c8d2" stroke-width="5" stroke-linecap="round" fill="none"/>
+      <path d="M86 30l12-9 2 13 12 2-11 7 4 12-12-6z" fill="#e8476a"/>
+      <circle cx="92" cy="34" r="4" fill="#ff8fab"/>
+      <circle cx="47" cy="58" r="4.2" fill="#2a1a2e"/><circle cx="73" cy="58" r="4.2" fill="#2a1a2e"/>
+      <circle cx="48.5" cy="56.5" r="1.3" fill="#fff"/><circle cx="74.5" cy="56.5" r="1.3" fill="#fff"/>
+      <ellipse cx="40" cy="68" rx="6" ry="3.5" fill="#ffb3c9" opacity=".7"/><ellipse cx="80" cy="68" rx="6" ry="3.5" fill="#ffb3c9" opacity=".7"/>
+      <path d="M56 66h8l-4 4z" fill="#ff8fab"/>
+      <path d="M60 70c-2 4-6 4-7 2M60 70c2 4 6 4 7 2" stroke="#2a1a2e" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+      <ellipse cx="38" cy="108" rx="7" ry="9" fill="#fbf6f4"/><ellipse cx="82" cy="108" rx="7" ry="9" fill="#fbf6f4"/>
+    </symbol>
+  </svg>
+  <div id="app"></div>
+  <div id="toast" aria-live="polite"></div>
+  <noscript>الموقع محتاج JavaScript يكون شغال.</noscript>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

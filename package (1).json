@@ -1,0 +1,19 @@
+{
+  "name": "@cinema/web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@cinema/shared": "1.0.0",
+    "@hyperbeam/web": "0.0.39",
+    "hls.js": "^1.5.17"
+  },
+  "devDependencies": {
+    "vite": "5.4.11"
+  }
+}
