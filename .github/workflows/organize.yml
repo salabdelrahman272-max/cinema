@@ -1,0 +1,86 @@
+name: Organize project files
+on:
+  push:
+    paths: ['.github/workflows/organize.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  organize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Put every file in its folder (matched by content)
+        run: |
+          set -euo pipefail
+          cat > /tmp/map.tsv <<'MAP'
+          4c2bfd44ccd19269	README.md
+          9e4384ef7b126848	apps/server/.dev.vars.example
+          f57624ddb8328162	apps/server/package.json
+          6dc0138e6fe799b7	apps/server/src/env.ts
+          51419914794174cb	apps/server/src/hyperbeam.ts
+          80da1816787e47c1	apps/server/src/index.ts
+          65374ceda44c9e14	apps/server/src/room.ts
+          50e868b2eb50cf50	apps/server/src/turn.ts
+          bd10ea038c1f92ae	apps/server/src/util.ts
+          8f7cc21b22d716e5	apps/server/tsconfig.json
+          38e5bb165961e399	apps/server/wrangler.jsonc
+          2cf3642861278206	apps/web/index.html
+          91ee77bd230a040b	apps/web/package.json
+          c88bb723802f5d4b	apps/web/public/icon.svg
+          e882e1cc18e2307a	apps/web/public/manifest.webmanifest
+          0f06c53eb24c0766	apps/web/src/features/Chat.ts
+          669c2a183c71a42b	apps/web/src/features/ScreenShare.ts
+          dd2e2f5727ebbf70	apps/web/src/features/SharedBrowser.ts
+          07ee49ab6654a15a	apps/web/src/lib/core.ts
+          fbaa036df7881cd1	apps/web/src/main.ts
+          ce09490f404c729a	apps/web/src/net/Clock.ts
+          6e202c3bf1768150	apps/web/src/net/RoomSocket.ts
+          dcc91f1ed3132034	apps/web/src/players/HtmlPlayer.ts
+          f135d6f555f95f3e	apps/web/src/players/YouTubePlayer.ts
+          e7f1d17eddc24742	apps/web/src/players/types.ts
+          666ec9e00ebfbf78	apps/web/src/styles.css
+          34786b5d2c0ee907	apps/web/src/sync/SyncEngine.ts
+          48f03a08c5d22686	apps/web/src/views/Landing.ts
+          b5175a2b6d955a51	apps/web/src/views/RoomView.ts
+          3c821124c51b0691	apps/web/tsconfig.json
+          2b6e3db0afb93690	apps/web/vite.config.ts
+          a4093b70d04b77e6	package-lock.json
+          1974fb4570bb6f0e	package.json
+          d20efa754106da01	packages/shared/package.json
+          3ac82a89f1138060	packages/shared/src/index.ts
+          28cced6c2a23ad50	packages/shared/tsconfig.json
+          0cb621e3681bf169	playwright.config.ts
+          14b1955f7f1ef7b9	tests/e2e/cinema.spec.ts
+          692cf2d70b75f465	tests/e2e/fake-hyperbeam-sdk.js
+          6f8a001cea48d2aa	tests/e2e/fixtures/v.mp4
+          d89dc7fc067cfbd8	tests/e2e/mock-hyperbeam.mjs
+          b83d14b8e9af2e7c	tests/e2e/static.mjs
+          dcac3b061a90d0db	tests/unit/clock.test.ts
+          3e6e36db443c932c	tests/unit/protocol.test.ts
+          97da44d5a2c1abf5	tests/unit/sync.test.ts
+          e026d4fb9fd9ee58	tsconfig.base.json
+          03b9f46dd268230b	vitest.config.ts
+          MAP
+          sed -i 's/^ *//' /tmp/map.tsv
+          find . -maxdepth 1 -type f -print0 | while IFS= read -r -d '' f; do
+            printf '%s\t%s\n' "$(tr -d '\r' < "$f" | sha256sum | cut -c1-16)" "${f#./}"
+          done > /tmp/have.tsv
+          missing=0
+          while IFS=$'\t' read -r h p; do
+            src=$(awk -F'\t' -v h="$h" '$1==h{print $2; exit}' /tmp/have.tsv)
+            if [ -z "$src" ]; then
+              if [ -f "$p" ]; then continue; fi
+              echo "::error::MISSING $p"; missing=1; continue
+            fi
+            if [ "$src" != "$p" ]; then mkdir -p "$(dirname "$p")"; git mv "$src" "$p"; fi
+          done < /tmp/map.tsv
+          [ "$missing" = 0 ] || { echo "Some files were not found"; exit 1; }
+          for f in ci.yml download; do [ -f "$f" ] && git rm -q "$f" || true; done
+          printf 'node_modules/\ndist/\n.wrangler/\n.wrangler-e2e/\ntest-results/\nplaywright-report/\n.dev.vars\n*.log\n' > .gitignore
+          git add -A
+          echo "---- top level now:"; ls -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Organize project into folders"
+          git push
