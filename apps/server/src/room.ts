@@ -16,6 +16,7 @@ import {
   type ServerMessage
 } from '@cinema/shared';
 import type { Env } from './env';
+import { dir } from './auth';
 import { hbAlive, hbCreate, hbEnd } from './hyperbeam';
 import { safeEqual } from './util';
 
@@ -28,7 +29,13 @@ interface Attachment {
 interface Meta {
   code: string;
   key: string;
+  owner: string;
   createdAt: number;
+}
+
+/** هوية المستخدم اللي الـ Worker اتأكد منها من الكوكي */
+interface AuthUser {
+  uid: string;
 }
 
 type StoredMember = { name: string; g: Gender; seen: number };
@@ -43,7 +50,7 @@ const BROWSER_CHECK_MS = 6 * 60_000;
  * كل الرسايل بتعدي من هنا، فمفيش اعتماد على اتصال مباشر بين الأجهزة.
  * الحالة (الشات، اللي شغال، المتصفح) متخزنة، فأي حد يدخل أو يرجع بياخدها فوراً.
  */
-export class Room extends DurableObject<Env> {
+export class CinemaRoom extends DurableObject<Env> {
   private sql: SqlStorage;
   private meta: Meta | null = null;
   private members = new Map<string, StoredMember>();
@@ -81,21 +88,23 @@ export class Room extends DurableObject<Env> {
 
   /* ================= RPC من الـ Worker ================= */
 
-  async init(code: string, key: string): Promise<boolean> {
+  async init(code: string, key: string, owner: string): Promise<boolean> {
     if (this.meta) return false;
-    this.meta = { code, key, createdAt: Date.now() };
+    this.meta = { code, key, owner, createdAt: Date.now() };
     await this.ctx.storage.put('meta', this.meta);
     return true;
   }
 
-  /** مسح نهائي: الشات والحالة والمفتاح، وكل اللي جوه بيطلعوا */
-  async destroy(key: string, uid: string): Promise<boolean> {
-    if (!(await this.verify(key))) return false;
+  /** مسح نهائي (لصاحب الأوضة بس): الشات والحالة والمفتاح، وكل اللي جوه بيطلعوا */
+  async destroy(key: string, uid: string): Promise<'ok' | 'key' | 'owner'> {
+    if (!(await this.verify(key))) return 'key';
+    if (this.meta!.owner !== uid) return 'owner';
     await this.wipe(uid);
-    return true;
+    return 'ok';
   }
 
   private async wipe(by: string | null) {
+    const code = this.meta?.code;
     if (this.browser) await hbEnd(this.env, this.browser.sid);
     const data = JSON.stringify({ t: 'deleted', by } satisfies ServerMessage);
     for (const s of this.ctx.getWebSockets()) {
@@ -120,6 +129,7 @@ export class Room extends DurableObject<Env> {
     this.browser = null;
     this.sharer = null;
     this.focus = null;
+    if (code) await dir(this.env).removeRoom(code);
   }
 
   async verify(key: string): Promise<boolean> {
@@ -186,9 +196,11 @@ export class Room extends DurableObject<Env> {
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
     const key = new URL(request.url).searchParams.get('k') || '';
     if (!(await this.verify(key))) return new Response('forbidden', { status: 403 });
+    const uid = request.headers.get('X-Cinema-Uid') || '';
+    if (!uid) return new Response('auth', { status: 401 });
     if (this.ctx.getWebSockets().length >= 40) return new Response('room full', { status: 429 });
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
+    this.ctx.acceptWebSocket(pair[1], [uid]);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -229,12 +241,16 @@ export class Room extends DurableObject<Env> {
 
   /* ================= منطق الرسايل ================= */
 
-  private async onHello(ws: WebSocket, msg: Extract<ClientMessage, { t: 'hello' }>) {
-    if (msg.v !== PROTOCOL_VERSION) {
+  private async onHello(ws: WebSocket, hello: Extract<ClientMessage, { t: 'hello' }>) {
+    if (hello.v !== PROTOCOL_VERSION) {
       this.send(ws, { t: 'error', code: 'version' });
       ws.close(4002, 'version');
       return;
     }
+    // الـ uid بييجي من الحساب اللي الـ Worker اتأكد منه، مش من الموقع
+    const auth: AuthUser = { uid: this.ctx.getTags(ws)[0] ?? '' };
+    if (!auth.uid) return ws.close(4003, 'auth');
+    const msg = { ...hello, uid: auth.uid };
     for (const other of this.ctx.getWebSockets()) {
       if (other === ws) continue;
       const a = other.deserializeAttachment() as Attachment | null;
@@ -265,6 +281,7 @@ export class Room extends DurableObject<Env> {
       browser: this.browser,
       sharer: sharerOnline,
       focus: this.focus === 'share' && !sharerOnline ? this.fallbackFocus() : this.focus,
+      owner: this.meta?.owner ?? '',
       now: Date.now()
     });
     this.broadcast({ t: 'presence', members: this.memberList() }, ws);
