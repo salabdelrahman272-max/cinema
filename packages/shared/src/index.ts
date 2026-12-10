@@ -3,7 +3,7 @@
  * أي رسالة جاية من برّه بتعدّي على parseClientMessage قبل ما تتنفذ.
  */
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export type Gender = 'm' | 'f';
 
@@ -102,6 +102,8 @@ export type ServerMessage =
       browser: BrowserInfo | null;
       sharer: string | null;
       focus: Focus;
+      /** صاحب الأوضة — هو بس اللي يقدر يمسحها */
+      owner: string;
       now: number;
     }
   | { t: 'presence'; members: Member[] }
