@@ -10,10 +10,17 @@
     "run_worker_first": ["/api/*"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+    "bindings": [
+      { "name": "ROOMS", "class_name": "CinemaRoom" },
+      { "name": "DIR", "class_name": "Directory" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] },
+    // v2: نظام الحسابات — الأوض القديمة كلها اتمسحت بالشات اللي فيها وبدأنا على نضيف
+    { "tag": "v2", "deleted_classes": ["Room"], "new_sqlite_classes": ["CinemaRoom", "Directory"] }
+  ],
   "observability": { "enabled": true }
-  // الأسرار بتتحط من الداشبورد أو بـ: npx wrangler secret put CINEMA_PASS
-  //   CINEMA_PASS, HB_API_KEY, (اختياري) TURN_KEY_ID, TURN_KEY_API_TOKEN, HB_PROFILE_ID, ALLOWED_ORIGINS
+  // الأسرار بتتحط من الداشبورد أو بـ: npx wrangler secret put HB_API_KEY
+  //   HB_API_KEY, (اختياري) TURN_KEY_ID, TURN_KEY_API_TOKEN, HB_PROFILE_ID, ALLOWED_ORIGINS
 }
