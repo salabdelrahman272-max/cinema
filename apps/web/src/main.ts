@@ -1,6 +1,6 @@
 import './styles.css';
 import { ROOM_CODE_RE, ROOM_KEY_RE } from '@cinema/shared';
-import { $, prefs } from './lib/core';
+import { $, loadUser, session } from './lib/core';
 import { Landing } from './views/Landing';
 import { RoomView } from './views/RoomView';
 
@@ -22,9 +22,17 @@ function route() {
   current = null;
   root.textContent = '';
   const r = parseRoomHash(location.hash);
-  if (r && prefs.name) current = new RoomView(root, r.code, r.key);
-  else current = new Landing(root, r ? { gate: true, onDone: route } : { gate: false, onDone: route });
+  // الأوضة محتاجة حساب: لو مش داخل، بنوريه الدخول وبعدها بيكمل على نفس اللينك
+  if (r && session.user) current = new RoomView(root, r.code, r.key);
+  else current = new Landing(root, { invite: !!r, onDone: route });
 }
 
-window.addEventListener('hashchange', route);
-route();
+async function boot() {
+  root.innerHTML = '<main class="land"><section class="card"><p class="sub">ثانية واحدة…</p></section></main>';
+  let s = await loadUser();
+  for (let i = 0; s === 'offline' && i < 2; i++) s = await loadUser();
+  window.addEventListener('hashchange', route);
+  route();
+}
+
+void boot();
