@@ -17,8 +17,8 @@
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Room"] },
-    // v2: نظام الحسابات — الأوض القديمة كلها اتمسحت بالشات اللي فيها وبدأنا على نضيف
-    { "tag": "v2", "deleted_classes": ["Room"], "new_sqlite_classes": ["CinemaRoom", "Directory"] }
+    // v2: نظام الحسابات (الأوض القديمة بتتمسح في v3)
+    { "tag": "v2", "new_sqlite_classes": ["CinemaRoom", "Directory"] }
   ],
   "observability": { "enabled": true }
   // الأسرار بتتحط من الداشبورد أو بـ: npx wrangler secret put HB_API_KEY
