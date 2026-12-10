@@ -176,3 +176,10 @@ dialog .tips { margin-top: 6px; }
 .saved-row { display: flex; gap: 8px; align-items: stretch; margin-top: 12px; }
 .saved-row .room-link { margin-top: 0; flex: 1; }
 .saved-row .forget { color: var(--mute); }
+
+/* الحسابات */
+.who-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--mute); font-size: 14px; }
+.who-bar b { color: var(--rose2); }
+.seg.tabs { margin: 14px 0 4px; }
+.saved-row small { color: var(--mute); font-weight: 400; }
+.saved-row .del { min-width: 56px; }
