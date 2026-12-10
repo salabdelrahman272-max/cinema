@@ -7,6 +7,7 @@ import { corsHeaders, json, readJson } from './util';
 
 export { CinemaRoom } from './room';
 export { Directory } from './directory';
+export { Room } from './legacy';
 
 const roomStub = (env: Env, code: string) => env.ROOMS.get(env.ROOMS.idFromName(code));
 const slow = () => new Promise(r => setTimeout(r, 300 + Math.random() * 300)); // يبطّئ التخمين
