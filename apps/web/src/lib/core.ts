@@ -66,34 +66,57 @@ export interface Prefs {
   preset: string;
   region: string;
   shareQ: 'eco' | 'hd' | 'smooth' | 'fhd';
-  pass: string;
 }
 
 const PREFS_KEY = 'cinema.prefs.v2';
 export const prefs: Prefs = Object.assign(
-  { uid: '', name: '', g: 'm' as Gender, volume: 1, smooth: true, preset: 'movie', region: 'auto', shareQ: 'hd' as const, pass: '' },
+  { uid: '', name: '', g: 'm' as Gender, volume: 1, smooth: true, preset: 'movie', region: 'auto', shareQ: 'hd' as const },
   store.get<Partial<Prefs>>(PREFS_KEY, {})
 );
 if (!/^[A-Za-z0-9_-]{6,64}$/.test(prefs.uid)) prefs.uid = newId();
 export const savePrefs = () => store.set(PREFS_KEY, prefs);
 savePrefs();
 
-export interface SavedRoom {
+/* ---------- الحساب ---------- */
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  g: Gender;
+}
+
+export interface RoomItem {
   code: string;
   key: string;
+  title: string;
+  owner: string;
+  ownerName: string | null;
+  created: number;
   last: number;
 }
-export const rooms = {
-  list: () => store.get<SavedRoom[]>('cinema.rooms', []).sort((a, b) => b.last - a.last),
-  touch(code: string, key: string) {
-    const l = rooms.list().filter(r => r.code !== code);
-    l.unshift({ code, key, last: Date.now() });
-    store.set('cinema.rooms', l.slice(0, 6));
-  },
-  remove(code: string) {
-    store.set('cinema.rooms', rooms.list().filter(r => r.code !== code));
+
+export const session: { user: User | null } = { user: null };
+
+/** بنخزن بيانات الحساب في prefs عشان باقي الموقع (الأوضة، الشات) يستخدمها زي ما هو */
+export function setUser(u: User | null) {
+  session.user = u;
+  if (u) {
+    prefs.uid = u.id;
+    prefs.name = u.name;
+    prefs.g = u.g;
+    savePrefs();
   }
-};
+}
+
+export async function loadUser(): Promise<'ok' | 'out' | 'offline'> {
+  const r = await api<{ user?: User }>('/api/me', { timeout: 10000 });
+  if (r.ok && r.data.user) {
+    setUser(r.data.user);
+    return 'ok';
+  }
+  setUser(null);
+  return r.status === 401 ? 'out' : 'offline';
+}
 
 /* ---------- رسايل قصيرة ---------- */
 export function toast(text: string, ms = 4000) {
