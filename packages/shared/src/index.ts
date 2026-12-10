@@ -118,6 +118,7 @@ export type ServerMessage =
   | { t: 'browser'; info: BrowserInfo | null; by: string | null }
   | { t: 'nav'; uid: string; url: string }
   | { t: 'focus'; f: Focus; by: string }
+  | { t: 'deleted'; by: string | null }
   | { t: 'error'; code: string };
 
 /* ---------- تحقق ---------- */
