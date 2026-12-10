@@ -1,10 +1,10 @@
-import type { Room } from './room';
+import type { CinemaRoom } from './room';
+import type { Directory } from './directory';
 
 export interface Env {
-  ROOMS: DurableObjectNamespace<Room>;
+  ROOMS: DurableObjectNamespace<CinemaRoom>;
+  DIR: DurableObjectNamespace<Directory>;
   ASSETS: Fetcher;
-  /** كلمة سر فتح الأوض — مطلوبة */
-  CINEMA_PASS?: string;
   /** مفتاح Hyperbeam — مطلوب للمتصفح المشترك */
   HB_API_KEY?: string;
   /** بيتغير في الاختبارات بس */
