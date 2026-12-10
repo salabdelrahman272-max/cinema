@@ -26,22 +26,32 @@ async function user(browser: Browser): Promise<{ ctx: BrowserContext; page: Page
   return { ctx, page };
 }
 
-async function createRoom(page: Page, name: string): Promise<string> {
-  await page.goto('/');
+let seq = 0;
+/** حساب جديد لكل مستخدم في الاختبار */
+async function signup(page: Page, name: string, g: 'm' | 'f' = 'm', path = '/'): Promise<string> {
+  const email = `u${Date.now()}${++seq}@test.dev`;
+  await page.goto(path);
+  await page.click('label[for=mSignup]');
   await page.fill('#name', name);
-  await page.click('label[for=gm]');
-  await page.fill('#pass', 'love');
+  await page.click(g === 'f' ? 'label[for=gf]' : 'label[for=gm]');
+  await page.fill('#email', email);
+  await page.fill('#password', 'secret-pass-1');
+  await page.click('#authBtn');
+  return email;
+}
+
+async function createRoom(page: Page, name: string): Promise<string> {
+  await signup(page, name, 'm');
+  await page.fill('#title', 'سهرة');
   await page.click('#create');
   await page.waitForURL(/#\/r\//);
   await expect(page.locator('#stTxt')).toHaveText('متصلين');
   return page.url();
 }
 
+/** بيفتح لينك الدعوة وهو مش داخل، يعمل حساب، ويكمل على الأوضة */
 async function join(page: Page, link: string, name: string) {
-  await page.goto(link);
-  await page.fill('#name', name);
-  await page.click('label[for=gf]');
-  await page.click('#enter');
+  await signup(page, name, 'f', link);
   await expect(page.locator('#stTxt')).toHaveText('متصلين');
 }
 
@@ -61,20 +71,39 @@ async function pair(browser: Browser) {
   return { a, b, link };
 }
 
-test('wrong password is rejected', async ({ browser }) => {
+test('accounts: wrong login is rejected, sign out and back in', async ({ browser }) => {
   const { page } = await user(browser);
-  await page.goto('/');
-  await page.fill('#name', 'تعلوب');
-  await page.fill('#pass', 'wrong');
-  await page.click('#create');
-  await expect(page.locator('#toast')).toContainText('كلمة السر غلط');
+  const email = await signup(page, 'تعلوب');
+  await expect(page.locator('.who-bar')).toContainText('تعلوب');
+  await page.click('#logout');
+  await expect(page.locator('#authForm')).toBeVisible();
+  await page.fill('#email', email);
+  await page.fill('#password', 'wrong-password');
+  await page.click('#authBtn');
+  await expect(page.locator('#toast')).toContainText('غلط');
+  await page.fill('#password', 'secret-pass-1');
+  await page.click('#authBtn');
+  await expect(page.locator('.who-bar')).toContainText('تعلوب');
+  // نفس الإيميل مينفعش يتسجل مرتين
+  const other = await user(browser);
+  await other.page.goto('/');
+  await other.page.click('label[for=mSignup]');
+  await other.page.fill('#name', 'حد');
+  await other.page.fill('#email', email);
+  await other.page.fill('#password', 'another-pass-1');
+  await other.page.click('#authBtn');
+  await expect(other.page.locator('#toast')).toContainText('عليه حساب');
+});
+
+test('the API refuses everything without an account', async ({ request }) => {
+  expect((await request.post('/api/rooms', { data: { title: 'x' } })).status()).toBe(401);
+  expect((await request.get('/api/rooms')).status()).toBe(401);
+  expect((await request.get('/api/rooms/ABCDEFGH/check?k=' + 'a'.repeat(32))).status()).toBe(401);
 });
 
 test('invalid invite link shows a clear message', async ({ browser }) => {
   const { page } = await user(browser);
-  await page.goto('/#/r/ABCDEFGH/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
-  await page.fill('#name', 'تعلوب');
-  await page.click('#enter');
+  await signup(page, 'تعلوب', 'm', '/#/r/ABCDEFGH/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
   await expect(page.locator('#blocker')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('#blockerTxt')).toContainText('مش صالح');
 });
@@ -305,45 +334,62 @@ test('stays in sync while one side has a slow 4 Mbps download', async ({ browser
   expect(Math.abs(ta.t - tb.t)).toBeLessThan(0.25);
 });
 
-test('deleting a room wipes it for everyone and kills the link', async ({ browser, request }) => {
+test('room list follows the account to any device, and only the owner can delete', async ({ browser, request }) => {
   const { a, b, link } = await pair(browser);
   await a.page.fill('#chatIn', 'سر');
   await a.page.press('#chatIn', 'Enter');
   await expect(b.page.locator('.msg.them .body').last()).toHaveText('سر');
-
   const [, , code, key] = new URL(link).hash.split('/');
-  // من غير المفتاح محدش يقدر يمسح ولا يدخل
-  expect((await request.post(`/api/rooms/${code}/delete`, { data: { k: 'x'.repeat(32), uid: 'nobody' } })).status()).toBe(403);
-  expect((await request.get(`/api/rooms/${code}/check?k=${'y'.repeat(32)}`)).ok()).toBe(false);
 
+  // المعزوم مش شايف زرار المسح، والسيرفر رافض لو حاول
+  await b.page.click('#setBtn');
+  await expect(b.page.locator('#delWrap')).toBeHidden();
+  await b.page.keyboard.press('Escape');
+  const st = await b.page.evaluate(
+    async ([c, k]) => (await fetch(`/api/rooms/${c}/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ k }) })).status,
+    [code, key]
+  );
+  expect(st).toBe(403);
+
+  // نفس الحساب من "جهاز" تاني بيلاقي نفس الأوض
+  const bEmail = await b.page.evaluate(async () => (await (await fetch('/api/me')).json()).user.email);
+  const d2 = await user(browser);
+  await d2.page.goto('/');
+  await d2.page.fill('#email', bEmail);
+  await d2.page.fill('#password', 'secret-pass-1');
+  await d2.page.click('#authBtn');
+  await expect(d2.page.locator(`.room-link[data-code="${code}"]`)).toContainText('سهرة');
+
+  // صاحب الأوضة يمسحها
   await a.page.click('#setBtn');
   await a.page.click('#delRoom');
   await expect(a.page.locator('#delRoom')).toContainText('متأكد');
   await a.page.click('#delRoom');
   await a.page.waitForURL(u => !u.hash.includes('/r/'));
-  expect(await a.page.evaluate(() => localStorage.getItem('cinema.rooms'))).not.toContain(code);
+  await expect(a.page.locator(`.room-link[data-code="${code}"]`)).toHaveCount(0);
 
   await expect(b.page.locator('#blocker')).toBeVisible();
   await expect(b.page.locator('#blockerTxt')).toContainText('اتمسحت');
-  expect(await b.page.evaluate(() => localStorage.getItem('cinema.rooms') ?? '')).not.toContain(code);
+  await d2.page.reload();
+  await expect(d2.page.locator('.who-bar')).toBeVisible();
+  await expect(d2.page.locator(`.room-link[data-code="${code}"]`)).toHaveCount(0);
 
-  // اللينك القديم نفسه بقى ميت، حتى بالمفتاح الصح
-  expect((await request.get(`/api/rooms/${code}/check?k=${key}`)).ok()).toBe(false);
-  const c = await user(browser);
-  await c.page.goto(link);
-  await c.page.fill('#name', 'حد');
-  await c.page.click('#enter');
-  await expect(c.page.locator('#blocker')).toBeVisible({ timeout: 30_000 });
+  // اللينك القديم بقى ميت، حتى بالمفتاح الصح
+  expect(await d2.page.evaluate(async ([c, k]) => (await fetch(`/api/rooms/${c}/check?k=${k}`)).status, [code, key])).toBe(403);
+  expect((await request.get(`/api/rooms/${code}/check?k=${key}`)).status()).toBe(401);
 });
 
-test('the saved-rooms list can forget a room on this device', async ({ browser }) => {
-  const { page } = await user(browser);
-  const link = await createRoom(page, 'تعلوب');
+test('a guest can take a room off their own list without deleting it', async ({ browser }) => {
+  const { a, b, link } = await pair(browser);
   const code = new URL(link).hash.split('/')[2];
-  await page.goto('/');
-  await expect(page.locator(`.room-link[data-code="${code}"]`)).toBeVisible();
-  await page.click(`.forget[data-code="${code}"]`);
-  await expect(page.locator(`.room-link[data-code="${code}"]`)).toHaveCount(0);
-  await page.reload();
-  await expect(page.locator(`.room-link[data-code="${code}"]`)).toHaveCount(0);
+  await b.page.goto('/');
+  await expect(b.page.locator(`.room-link[data-code="${code}"]`)).toBeVisible();
+  await b.page.click(`.forget[data-code="${code}"]`);
+  await expect(b.page.locator(`.room-link[data-code="${code}"]`)).toHaveCount(0);
+  await b.page.reload();
+  await expect(b.page.locator('.who-bar')).toBeVisible();
+  await expect(b.page.locator(`.room-link[data-code="${code}"]`)).toHaveCount(0);
+  // لسه موجودة عند صاحبها
+  await a.page.goto('/');
+  await expect(a.page.locator(`.room-link[data-code="${code}"]`)).toBeVisible();
 });
