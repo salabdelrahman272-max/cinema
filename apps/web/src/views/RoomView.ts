@@ -14,7 +14,7 @@ import {
   type Playback,
   type ServerMessage
 } from '@cinema/shared';
-import { $, Disposer, api, gx, keepAwake, on, prefs, rooms, savePrefs, toast, wsUrl } from '../lib/core';
+import { $, Disposer, api, gx, keepAwake, on, prefs, savePrefs, setUser, toast, wsUrl, type User } from '../lib/core';
 import { Clock } from '../net/Clock';
 import { RoomSocket, type SocketState } from '../net/RoomSocket';
 import { SyncEngine } from '../sync/SyncEngine';
@@ -80,7 +80,6 @@ export class RoomView {
 
   constructor(private root: HTMLElement, private code: string, private key: string) {
     this.me = prefs.uid;
-    rooms.touch(code, key);
     root.innerHTML = this.html();
 
     this.sync = new SyncEngine({
@@ -130,6 +129,12 @@ export class RoomView {
       onState: s => this.onSocketState(s),
       checkInvalid: async () => {
         const r = await api(`/api/rooms/${code}/check?k=${encodeURIComponent(key)}`, { timeout: 8000 });
+        if (r.status === 401) {
+          // الجلسة خلصت: نرجع لصفحة الدخول وبعدها يكمل على نفس الأوضة
+          setUser(null);
+          location.reload();
+          return false;
+        }
         return r.status === 403 || r.status === 400;
       }
     });
@@ -241,7 +246,7 @@ export class RoomView {
       <label class="l" for="sShare">جودة الشير</label>
       <select class="in" id="sShare">${opt(Object.keys(SHARE_QUALITY), SHARE_LABEL, prefs.shareQ)}</select>
       <div class="row end"><button class="btn" value="cancel" formnovalidate>إلغاء</button><button class="btn pri" value="save">حفظ</button></div>
-      <div class="danger">
+      <div class="danger" id="delWrap" hidden>
         <p class="tips">المسح نهائي: الشات وكل حاجة في الأوضة بتتمسح من السيرفر، واللينك بيبطل يفتح لأي حد.</p>
         <button class="btn bad wide" type="button" id="delRoom">امسح الأوضة نهائياً</button>
       </div>
@@ -401,6 +406,7 @@ export class RoomView {
   private onMessage(m: ServerMessage) {
     switch (m.t) {
       case 'welcome': {
+        $('#delWrap', this.root).hidden = m.owner !== this.me;
         this.clock.reset();
         this.clock.sample(Date.now(), m.now); // تقريب أولي لحد ما العينات توصل
         [0, 150, 350, 700, 1200].forEach(ms => setTimeout(() => this.timeSync(), ms));
@@ -723,7 +729,7 @@ export class RoomView {
   }
 
   private async closeBrowser() {
-    const r = await api(`/api/rooms/${this.code}/browser/close`, { body: { k: this.key, uid: this.me } });
+    const r = await api(`/api/rooms/${this.code}/browser/close`, { body: { k: this.key } });
     if (!r.ok) return toast('مش قادرين نقفل المتصفح دلوقتي');
     this.binfo = null;
     this.setView(this.fallback());
@@ -867,7 +873,7 @@ export class RoomView {
     this.delArmed = 0;
     btn.disabled = true;
     btn.textContent = 'بنمسح…';
-    const r = await api(`/api/rooms/${this.code}/delete`, { body: { k: this.key, uid: this.me } });
+    const r = await api(`/api/rooms/${this.code}/delete`, { body: { k: this.key } });
     btn.disabled = false;
     btn.textContent = 'امسح الأوضة نهائياً';
     if (!r.ok) return toast('ماعرفناش نمسح، جرب تاني');
@@ -878,7 +884,6 @@ export class RoomView {
   }
 
   private forgetLocal() {
-    rooms.remove(this.code);
     try {
       localStorage.removeItem('cinema.pending.' + this.code);
     } catch {
@@ -911,7 +916,10 @@ export class RoomView {
     prefs.region = $<HTMLSelectElement>('#sRegion', r).value;
     prefs.shareQ = $<HTMLSelectElement>('#sShare', r).value as ShareQuality;
     savePrefs();
-    if (changedWho) this.sock.rehello();
+    if (changedWho) {
+      this.sock.rehello();
+      void api<{ user?: User }>('/api/me', { body: { name: prefs.name, g: prefs.g } }).then(r => r.data.user && setUser(r.data.user));
+    }
     toast('اتحفظ');
   }
 }
