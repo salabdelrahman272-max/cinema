@@ -425,7 +425,7 @@ test('server share lowers its quality when the watcher has slow internet, and ke
       const tx = tex.getContext('2d')!;
       const img = tx.createImageData(320, 180);
       const u = new Uint32Array(img.data.buffer);
-      crypto.getRandomValues(u);
+      for (let i = 0; i < u.length; i += 16384) crypto.getRandomValues(u.subarray(i, i + 16384));
       for (let i = 0; i < u.length; i++) u[i] |= 0xff000000;
       tx.putImageData(img, 0, 0);
       const c = document.createElement('canvas');
