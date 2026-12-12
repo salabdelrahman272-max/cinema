@@ -73,6 +73,8 @@ export class RoomView {
   private sharer: string | null = null;
   private view: View = 'idle';
   private ice: { at: number; cfg: RTCConfiguration } | null = null;
+  /** السيرفر عنده TURN ولا لأ */
+  private relay = false;
   private lastTyping = 0;
   private typingTimer: ReturnType<typeof setTimeout> | null = null;
   private firstWelcome = true;
@@ -98,7 +100,8 @@ export class RoomView {
       onLocalEnded: () => this.stopMyShare(),
       onState: s => {
         if (this.view === 'share' && this.sharer !== this.me) this.wait(s === 'connected' ? null : s === 'failed' || s === 'disconnected' ? 'الشير بيقطع… بنرجّعه' : null);
-      }
+      },
+      onGiveUp: () => this.shareGaveUp()
     });
 
     this.browser = new SharedBrowser($('#browserHost', root), {
@@ -756,7 +759,8 @@ export class RoomView {
 
   private async iceConfig(): Promise<RTCConfiguration> {
     if (this.ice && Date.now() - this.ice.at < 30 * 60_000) return this.ice.cfg;
-    const r = await api<{ iceServers?: RTCIceServer[] }>(`/api/rooms/${this.code}/ice?k=${encodeURIComponent(this.key)}`, { timeout: 6000 });
+    const r = await api<{ iceServers?: RTCIceServer[]; relay?: boolean }>(`/api/rooms/${this.code}/ice?k=${encodeURIComponent(this.key)}`, { timeout: 6000 });
+    if (r.ok) this.relay = !!r.data.relay;
     const cfg: RTCConfiguration = {
       iceServers: r.ok && r.data.iceServers?.length ? r.data.iceServers : [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }],
       bundlePolicy: 'max-bundle'
@@ -782,6 +786,21 @@ export class RoomView {
     this.setView('share');
     keepAwake();
     if (!s.getAudioTracks().length) toast('الشير شغال من غير صوت. اختار «تاب» وعلّم على «مشاركة صوت التاب».', 7000);
+  }
+
+  /** الشير موصلش بعد كذا محاولة: نقول بوضوح ونخلي التجربة تاني بدوسة */
+  private shareGaveUp() {
+    if (this.view !== 'share' || !this.sharer || this.sharer === this.me) return;
+    const who = this.sharer;
+    this.wait(null);
+    this.needTap(
+      this.relay ? 'الشير مش راضي يوصل. دوس هنا نجرب تاني' : 'الشير مش راضي يوصل، غالباً الشبكة قافلة الاتصال المباشر. دوس هنا نجرب تاني',
+      () => {
+        if (this.view !== 'share' || this.sharer !== who) return;
+        this.wait(`بنوصّل شير ${this.nameOf(who)}…`);
+        this.share.retry();
+      }
+    );
   }
 
   private stopMyShare() {

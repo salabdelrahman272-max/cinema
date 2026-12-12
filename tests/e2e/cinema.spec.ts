@@ -244,6 +244,32 @@ test('screen share reaches the partner with audio, and stops cleanly', async ({ 
   await expect(a.page.locator('#stage')).toHaveAttribute('data-view', 'idle');
 });
 
+test('someone who joins after the share started sees it, even when their requests arrive twice', async ({ browser }) => {
+  const a = await user(browser);
+  const b = await user(browser);
+  const link = await createRoom(a.page, 'تعلوب');
+  await a.page.click('#shareBtn');
+  await expect(a.page.locator('#stage')).toHaveAttribute('data-view', 'share');
+
+  // كل طلب شير من أرنوبة بيوصل مرتين، زي ما بيحصل لما النت يرجع أو التايمر يطلب تاني
+  await b.page.routeWebSocket(/\/api\/rooms\/[^/]+\/ws/, ws => {
+    const server = ws.connectToServer();
+    ws.onMessage(m => {
+      server.send(m);
+      if (typeof m === 'string' && m.includes('"want"')) server.send(m);
+    });
+  });
+  await join(b.page, link, 'أرنوبة');
+  await expect(b.page.locator('#stage')).toHaveAttribute('data-view', 'share');
+  const width = () => b.page.evaluate(() => document.querySelector<HTMLVideoElement>('#shareVideo')!.videoWidth);
+  await expect.poll(width, { timeout: 20_000 }).toBeGreaterThan(0);
+
+  // يفضل شغال ومفيش إعادة اتصال كل شوية
+  await b.page.waitForTimeout(9000);
+  expect(await width()).toBeGreaterThan(0);
+  await expect(b.page.locator('#tap')).toBeHidden();
+});
+
 test('shared browser: both join the same session, navigate, and close', async ({ browser, request }) => {
   const { a, b } = await pair(browser);
   await a.page.click('#hbBtn');

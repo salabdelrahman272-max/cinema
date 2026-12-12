@@ -15,7 +15,14 @@ interface Deps {
   onRemoteStream(s: MediaStream | null): void;
   onLocalEnded(): void;
   onState?(s: string): void;
+  /** كل المحاولات فشلت */
+  onGiveUp?(): void;
 }
+
+/** كام مرة نطلب الشير قبل ما نستسلم، وقد إيه نستنى الاتصال وهو بيحاول */
+const MAX_TRIES = 6;
+const ASK_EVERY = 7000;
+const CONNECTING_GRACE = 20000;
 
 interface Link {
   pc: RTCPeerConnection;
@@ -36,7 +43,8 @@ const stereo = (sdp: string) =>
  */
 export class ScreenShare {
   private stream: MediaStream | null = null;
-  private sid = '';
+  /** رقم آخر offer لكل واحد، عشان لو طلبين وصلوا ورا بعض القديم يقف */
+  private gen = new Map<string, number>();
   private out = new Map<string, Link>(); // اللي بشيّر لهم
   private inLink: Link | null = null; // اللي بتفرج عليه
   private watching: string | null = null;
@@ -70,7 +78,6 @@ export class ScreenShare {
     this.stopSharing(false);
     this.unwatch();
     this.stream = s;
-    this.sid = newId();
     for (const t of s.getVideoTracks()) {
       t.contentHint = 'motion';
       t.addEventListener('ended', () => {
@@ -96,10 +103,18 @@ export class ScreenShare {
   private async offerTo(uid: string) {
     const s = this.stream;
     if (!s) return;
-    this.out.get(uid)?.pc.close();
-    const pc = new RTCPeerConnection(await this.d.ice());
-    if (this.stream !== s) return pc.close();
-    const link: Link = { pc, sid: this.sid, queue: [], ready: false };
+    const g = (this.gen.get(uid) ?? 0) + 1;
+    this.gen.set(uid, g);
+    const old = this.out.get(uid);
+    if (old) {
+      old.pc.close();
+      this.out.delete(uid);
+    }
+    const cfg = await this.d.ice();
+    if (this.stream !== s || this.gen.get(uid) !== g) return;
+    const pc = new RTCPeerConnection(cfg);
+    // كل offer ليه sid جديد، عشان الإشارات بتاعة محاولة قديمة متدخلش في الجديدة
+    const link: Link = { pc, sid: newId(), queue: [], ready: false };
     this.out.set(uid, link);
     s.getTracks().forEach(t => pc.addTrack(t, s));
     pc.onicecandidate = e => this.d.send({ t: 'rtc', to: uid, d: { type: 'ice', sid: link.sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
@@ -107,7 +122,9 @@ export class ScreenShare {
       if (pc.connectionState === 'connected') this.tune(pc);
     };
     const offer = await pc.createOffer();
+    if (this.out.get(uid) !== link) return;
     await pc.setLocalDescription({ type: 'offer', sdp: stereo(offer.sdp || '') });
+    if (this.out.get(uid) !== link) return;
     this.d.send({ t: 'rtc', to: uid, d: { type: 'offer', sid: link.sid, sdp: pc.localDescription?.sdp || '' } });
   }
 
@@ -152,15 +169,36 @@ export class ScreenShare {
     this.d.onRemoteStream(null);
   }
 
+  /** نجرب من الأول بعد ما المحاولات خلصت */
+  retry() {
+    if (!this.watching) return;
+    this.wantTries = 0;
+    this.askForStream();
+  }
+
   private askForStream() {
     if (!this.watching) return;
-    this.d.send({ t: 'rtc', to: this.watching, d: { type: 'want' } });
     if (this.wantTimer) clearTimeout(this.wantTimer);
-    // لو مفيش صورة وصلت خلال 7 ثواني، نطلب تاني
+    this.wantTimer = null;
+    if (this.wantTries >= MAX_TRIES) {
+      this.d.onGiveUp?.();
+      return;
+    }
+    this.wantTries++;
+    this.d.send({ t: 'rtc', to: this.watching, d: { type: 'want' } });
+    this.arm(Date.now());
+  }
+
+  /** لو مفيش صورة وصلت، نطلب تاني. ولو الاتصال لسه بيحاول نديله وقت قبل ما نقطعه */
+  private arm(askedAt: number) {
     this.wantTimer = setTimeout(() => {
-      const st = this.inLink?.pc.connectionState;
-      if (st !== 'connected' && this.wantTries++ < 6) this.askForStream();
-    }, 7000);
+      this.wantTimer = null;
+      const pc = this.inLink?.pc;
+      if (pc?.connectionState === 'connected') return;
+      const trying = pc && (pc.connectionState === 'connecting' || pc.iceConnectionState === 'checking');
+      if (trying && Date.now() - askedAt < CONNECTING_GRACE) return this.arm(askedAt);
+      this.askForStream();
+    }, ASK_EVERY);
   }
 
   /* ================= الإشارات ================= */
@@ -231,6 +269,8 @@ export class ScreenShare {
       if (this.inLink !== link) return;
       if (st === 'connected') {
         if (lostTimer) clearTimeout(lostTimer);
+        if (this.wantTimer) clearTimeout(this.wantTimer);
+        this.wantTimer = null;
         this.wantTries = 0;
       } else if (st === 'failed') {
         this.askForStream();
