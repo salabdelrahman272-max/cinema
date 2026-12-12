@@ -250,7 +250,7 @@ export class RelaySender {
   /** البتريت اللي الدرجة دي هتحتاجه فعلاً (بالبت) */
   private need(i: number) {
     const t = RELAY_TIERS[this.tier];
-    const over = this.prod ? Math.min(2, Math.max(1, (this.prod * 8) / (t.br + 128_000))) : 1;
+    const over = this.prod ? Math.min(4, Math.max(1, (this.prod * 8) / (t.br + 128_000))) : 1;
     return RELAY_TIERS[i].br * over + 140_000;
   }
 

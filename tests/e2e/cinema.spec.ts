@@ -416,21 +416,41 @@ test('server share lowers its quality when the watcher has slow internet, and ke
   await b.page.evaluate(() => localStorage.setItem('cinema.shareRelay', '1'));
   await b.page.reload();
   await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
-  // صورة مليانة تفاصيل متغيرة (زي فيلم) عشان تملا الخط فعلاً، مش لون واحد
+  // صورة مليانة تفاصيل وبتتحرك (زي لقطة فيلم فيها كاميرا ماشية)، مش لون واحد
   await a.page.evaluate(() => {
     navigator.mediaDevices.getDisplayMedia = async () => {
-      const c = document.createElement('canvas');
-      c.width = 640;
-      c.height = 360;
-      const x = c.getContext('2d')!;
-      const img = x.createImageData(640, 360);
+      const tex = document.createElement('canvas');
+      tex.width = 320;
+      tex.height = 180;
+      const tx = tex.getContext('2d')!;
+      const img = tx.createImageData(320, 180);
       const u = new Uint32Array(img.data.buffer);
+      crypto.getRandomValues(u);
+      for (let i = 0; i < u.length; i++) u[i] |= 0xff000000;
+      tx.putImageData(img, 0, 0);
+      const c = document.createElement('canvas');
+      c.width = 960;
+      c.height = 540;
+      const x = c.getContext('2d')!;
+      let f = 0;
       setInterval(() => {
-        for (let i = 0; i < u.length; i += 16384) crypto.getRandomValues(u.subarray(i, i + 16384));
-        for (let i = 0; i < u.length; i++) u[i] |= 0xff000000;
-        x.putImageData(img, 0, 0);
+        f++;
+        const o = (f * 6) % 960;
+        x.drawImage(tex, -o, 0, 960, 540);
+        x.drawImage(tex, 960 - o, 0, 960, 540);
+        x.fillStyle = `hsl(${(f * 5) % 360},80%,50%)`;
+        x.beginPath();
+        x.arc(480 + 300 * Math.sin(f / 15), 270 + 150 * Math.cos(f / 11), 60, 0, 7);
+        x.fill();
       }, 40);
-      return c.captureStream(25);
+      const s = c.captureStream(25);
+      const ac = new AudioContext();
+      const osc = ac.createOscillator();
+      const d = ac.createMediaStreamDestination();
+      osc.connect(d);
+      osc.start();
+      d.stream.getAudioTracks().forEach(t => s.addTrack(t));
+      return s;
     };
   });
   await a.page.click('#shareBtn');
