@@ -105,12 +105,24 @@ export class RoomView {
         // الرسالة تفضل ظاهرة لحد ما الصورة توصل فعلاً، بدل شاشة سودا من غير كلام
         if (s === 'connected') this.wait(null);
         else if (s === 'failed' || s === 'disconnected') this.wait('الشير بيقطع… بنرجّعه');
+        else if (s === 'relay-wait') this.wait(`بنوصّل شير ${this.nameOf(this.sharer)} عن طريق السيرفر…`);
         else this.wait(`بنوصّل شير ${this.nameOf(this.sharer)}…`);
       },
       onGiveUp: () => this.shareGaveUp(),
       onOutState: (uid, st) => {
         this.shareOut.set(uid, st);
         this.updateLatency();
+      },
+      sendBinary: b => this.sock.sendBinary(b),
+      buffered: () => this.sock.buffered,
+      video: () => $<HTMLVideoElement>('#shareVideo', this.root),
+      onRelaySrc: url => this.onRelaySrc(url),
+      forceRelay: () => {
+        try {
+          return localStorage.getItem('cinema.shareRelay') === '1';
+        } catch {
+          return false;
+        }
       }
     });
 
@@ -140,6 +152,7 @@ export class RoomView {
       hello: (): ClientMessage => ({ t: 'hello', uid: this.me, name: prefs.name, g: prefs.g, v: PROTOCOL_VERSION }),
       onMessage: m => this.onMessage(m),
       onState: s => this.onSocketState(s),
+      onBinary: b => this.share.onBinary(b),
       checkInvalid: async () => {
         const r = await api(`/api/rooms/${code}/check?k=${encodeURIComponent(key)}`, { timeout: 8000 });
         if (r.status === 401) {
@@ -416,7 +429,7 @@ export class RoomView {
     const parts = ['انت بتشيّر'];
     for (const [uid, st] of this.shareOut) {
       const n = this.nameOf(uid);
-      parts.push(st === 'connected' ? `وصل لـ${n} ✓` : st === 'failed' || st === 'disconnected' ? `موصلش لـ${n}` : st === 'closed' ? '' : `بيوصل لـ${n}…`);
+      parts.push(st === 'connected' ? `وصل لـ${n} ✓` : st === 'relay' ? `وصل لـ${n} عن طريق السيرفر ✓` : st === 'failed' || st === 'disconnected' ? `موصلش لـ${n}` : st === 'closed' ? '' : `بيوصل لـ${n}…`);
     }
     if (parts.length === 1) parts.push('مستني التاني يفتح');
     return parts.filter(Boolean).join(' · ');
@@ -534,6 +547,7 @@ export class RoomView {
     const before = this.online;
     this.members = list;
     this.online = new Set(list.filter(x => x.online).map(x => x.uid));
+    this.share.keepOnly(this.online);
     if (announce) {
       for (const u of this.online) if (!before.has(u) && u !== this.me) this.chat.system(`${this.nameOf(u)} ${gx(this.gOf(u), 'دخل', 'دخلت')}`);
       for (const u of before) if (!this.online.has(u) && u !== this.me) this.chat.system(`${this.nameOf(u)} ${gx(this.gOf(u), 'خرج', 'خرجت')}`);
@@ -583,7 +597,7 @@ export class RoomView {
         this.sock.send({ t: 'share', on: false });
       }
       this.share.unwatch();
-      $<HTMLVideoElement>('#shareVideo', this.root).srcObject = null;
+      this.clearShareVideo();
     }
     if (v === 'idle' || v === 'browser') this.wait(null);
     $('#tap', this.root).hidden = true;
@@ -821,7 +835,9 @@ export class RoomView {
     const code = `${g.state} · ${g.local} / ${g.remote}${this.relay ? ' · turn' : ''}`;
     this.wait(null);
     this.needTap(
-      (g.gotOffer
+      (g.relay
+        ? 'الشير مش راضي يوصل حتى عن طريق السيرفر. دوس هنا نجرب تاني'
+        : g.gotOffer
         ? this.relay
           ? 'الشير مش راضي يوصل. دوس هنا نجرب تاني'
           : 'الشير مش راضي يوصل، غالباً الشبكة قافلة الاتصال المباشر. دوس هنا نجرب تاني'
@@ -843,13 +859,39 @@ export class RoomView {
     this.setView(this.fallback());
   }
 
+  private clearShareVideo() {
+    const v = $<HTMLVideoElement>('#shareVideo', this.root);
+    v.srcObject = null;
+    if (v.getAttribute('src')) {
+      v.removeAttribute('src');
+      v.load();
+    }
+  }
+
+  /** الشير الاحتياطي: الفيديو جاي قطع من السيرفر */
+  private onRelaySrc(url: string | null) {
+    const v = $<HTMLVideoElement>('#shareVideo', this.root);
+    if (!url) {
+      if (v.getAttribute('src') && this.sharer !== this.me) this.clearShareVideo();
+      return;
+    }
+    v.srcObject = null;
+    v.src = url;
+    this.playRemote(v);
+  }
+
   private onRemoteStream(s: MediaStream | null) {
     const v = $<HTMLVideoElement>('#shareVideo', this.root);
     if (!s) {
       if (v.srcObject && this.sharer !== this.me) v.srcObject = null;
       return;
     }
+    if (v.getAttribute('src')) v.removeAttribute('src');
     v.srcObject = s;
+    this.playRemote(v);
+  }
+
+  private playRemote(v: HTMLVideoElement) {
     v.muted = false;
     v.volume = prefs.volume;
     v.play().catch(() => {

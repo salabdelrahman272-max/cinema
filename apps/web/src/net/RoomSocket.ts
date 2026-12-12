@@ -7,6 +7,8 @@ interface Options {
   hello: () => ClientMessage;
   onMessage: (m: ServerMessage) => void;
   onState: (s: SocketState) => void;
+  /** قطع الفيديو بتاعة الشير الاحتياطي */
+  onBinary?: (b: ArrayBuffer) => void;
   /** بيتنده لما الاتصال يفشل كذا مرة قبل ما يفتح — عشان نعرف لو اللينك نفسه غلط */
   checkInvalid: () => Promise<boolean>;
 }
@@ -70,6 +72,21 @@ export class RoomSocket {
     }
   }
 
+  /** بيرجع false لو الاتصال مقفول. buffered = قد إيه لسه مستني يتبعت */
+  sendBinary(b: Uint8Array): boolean {
+    if (!this.isOpen) return false;
+    try {
+      this.ws!.send(b);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  get buffered(): number {
+    return this.ws?.bufferedAmount ?? 0;
+  }
+
   rehello() {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(this.o.hello()));
   }
@@ -104,6 +121,7 @@ export class RoomSocket {
       this.schedule();
       return;
     }
+    ws.binaryType = 'arraybuffer';
     this.ws = ws;
     let opened = false;
     ws.onopen = () => {
@@ -114,6 +132,7 @@ export class RoomSocket {
     ws.onmessage = ev => {
       this.lastSeen = Date.now();
       if (ev.data === 'pong') return;
+      if (ev.data instanceof ArrayBuffer) return this.o.onBinary?.(ev.data);
       let m: ServerMessage;
       try {
         m = JSON.parse(String(ev.data));

@@ -3,7 +3,9 @@ import {
   BROWSER_PRESETS,
   LIMITS,
   PROTOCOL_VERSION,
+  packRelay,
   parseClientMessage,
+  unpackRelay,
   type BrowserInfo,
   type BrowserPreset,
   type ChatMessage,
@@ -205,13 +207,32 @@ export class CinemaRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
-    if (typeof raw !== 'string' || raw.length > 64 * 1024) return;
+    if (typeof raw !== 'string') return this.onRelay(ws, raw);
+    if (raw.length > 64 * 1024) return;
     const msg = parseClientMessage(raw);
     if (!msg) return;
     const me = ws.deserializeAttachment() as Attachment | null;
     if (msg.t === 'hello') return this.onHello(ws, msg);
     if (!me) return;
     await this.onMessage(ws, me, msg);
+  }
+
+  /** الشير الاحتياطي: قطعة فيديو من اللي بيشيّر لواحد معين، من غير تخزين */
+  private onRelay(ws: WebSocket, raw: ArrayBuffer) {
+    if (raw.byteLength > LIMITS.relayFrame) return;
+    const me = ws.deserializeAttachment() as Attachment | null;
+    // اللي بيشيّر دلوقتي بس هو اللي يقدر يبعت
+    if (!me || me.uid !== this.sharer) return;
+    const r = unpackRelay(raw);
+    if (!r || r.uid === me.uid) return;
+    const out = packRelay(me.uid, r.data);
+    for (const s of this.socketsOf(r.uid)) {
+      try {
+        s.send(out);
+      } catch {
+        /* */
+      }
+    }
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {

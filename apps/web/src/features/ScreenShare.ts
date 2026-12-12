@@ -1,4 +1,5 @@
-import { newId, type ClientMessage, type RtcSignal } from '@cinema/shared';
+import { newId, unpackChunk, unpackRelay, type ClientMessage, type RtcSignal } from '@cinema/shared';
+import { RelayReceiver, RelaySender, playableMime } from './ShareRelay';
 
 export const SHARE_QUALITY = {
   eco: { h: 480, fps: 30, br: 1_200_000 },
@@ -19,6 +20,13 @@ interface Deps {
   onGiveUp?(): void;
   /** حالة الشير عند كل واحد بيتفرج (عند اللي بيشيّر) */
   onOutState?(uid: string, state: string): void;
+  /** الشير الاحتياطي من السيرفر */
+  sendBinary(b: Uint8Array): boolean;
+  buffered(): number;
+  video(): HTMLVideoElement;
+  onRelaySrc(url: string | null): void;
+  /** للتجربة: نروح للطريق الاحتياطي على طول */
+  forceRelay?(): boolean;
 }
 
 /** نوع مرشح ICE: host / srflx / relay */
@@ -28,6 +36,13 @@ const candType = (c: string | undefined) => /\btyp (\w+)/.exec(c || '')?.[1] || 
 const MAX_TRIES = 6;
 const ASK_EVERY = 7000;
 const CONNECTING_GRACE = 20000;
+/** لو الاتصال المباشر ماوصلش في المدة دي من أول offer، نعدّي الشير من السيرفر */
+const RELAY_AFTER = 12000;
+/** لو الطريق الاحتياطي مابدأش في المدة دي نطلبه تاني */
+const RELAY_WAIT = 10000;
+const RELAY_TRIES = 3;
+/** أعلى جودة للشير الاحتياطي عشان النت يلاحق */
+const RELAY_MAX_BR = 1_800_000;
 
 interface Link {
   pc: RTCPeerConnection;
@@ -60,6 +75,11 @@ export class ScreenShare {
   /** للتشخيص: أنواع الطرق اللي اتجربت عند المتفرج */
   private diagLocal = new Set<string>();
   private diagRemote = new Set<string>();
+  /** الشير الاحتياطي: اللي ببعتلهم، واللي بستقبل منه */
+  private relayOut = new Map<string, RelaySender>();
+  private relayIn: { sid: string; rx: RelayReceiver } | null = null;
+  private relayTimer: ReturnType<typeof setTimeout> | null = null;
+  private relayTries = 0;
 
   constructor(private d: Deps) {}
 
@@ -112,6 +132,8 @@ export class ScreenShare {
       l.pc.close();
     }
     this.out.clear();
+    for (const r of this.relayOut.values()) r.stop();
+    this.relayOut.clear();
     this.stream?.getTracks().forEach(t => t.stop());
     this.stream = null;
   }
@@ -169,13 +191,15 @@ export class ScreenShare {
   /* ================= أنا اللي بتفرج ================= */
 
   watch(sharerUid: string) {
-    if (this.watching === sharerUid && this.inLink) return;
+    if (this.watching === sharerUid && (this.inLink || this.relayIn)) return;
     this.unwatch();
     this.watching = sharerUid;
     this.wantTries = 0;
     this.diagLocal.clear();
     this.diagRemote.clear();
-    this.askForStream();
+    this.relayTries = 0;
+    if (this.d.forceRelay?.() && playableMime()) this.useRelay();
+    else this.askForStream();
   }
 
   unwatch() {
@@ -184,6 +208,7 @@ export class ScreenShare {
     if (this.inLink && this.watching) this.d.send({ t: 'rtc', to: this.watching, d: { type: 'bye', sid: this.inLink.sid } });
     this.inLink?.pc.close();
     this.inLink = null;
+    this.stopRelayIn(true);
     this.watching = null;
     this.d.onRemoteStream(null);
   }
@@ -195,7 +220,12 @@ export class ScreenShare {
       gotOffer: !!this.inLink,
       local: list(this.diagLocal),
       remote: list(this.diagRemote),
-      state: this.inLink ? `${this.inLink.pc.connectionState}/${this.inLink.pc.iceConnectionState}` : 'no-offer'
+      state: this.relayIn
+        ? `relay/${this.relayIn.rx.isLive ? 'live' : 'wait'}`
+        : this.inLink
+          ? `${this.inLink.pc.connectionState}/${this.inLink.pc.iceConnectionState}`
+          : 'no-offer',
+      relay: !!this.relayIn
     };
   }
 
@@ -203,6 +233,8 @@ export class ScreenShare {
   retry() {
     if (!this.watching) return;
     this.wantTries = 0;
+    this.relayTries = 0;
+    this.stopRelayIn(true);
     this.askForStream();
   }
 
@@ -227,6 +259,8 @@ export class ScreenShare {
       if (pc?.connectionState === 'connected') return;
       const trying = pc && (pc.connectionState === 'connecting' || pc.iceConnectionState === 'checking');
       if (trying && Date.now() - askedAt < CONNECTING_GRACE) return this.arm(askedAt);
+      // الطرف التاني رد بس الاتصال المباشر مش بيفتح: نعدّي من السيرفر
+      if (pc && playableMime()) return this.useRelay();
       this.askForStream();
     }, ASK_EVERY);
   }
@@ -237,10 +271,13 @@ export class ScreenShare {
     try {
       if (d.type === 'want') {
         if (!this.stream) return;
+        this.relayOut.get(from)?.stop();
+        this.relayOut.delete(from);
         this.d.onOutState?.(from, 'asked');
         await this.offerTo(from);
         return;
       }
+      if (d.type === 'relay') return this.startRelayTo(from, d.sid, d.m);
       if (d.type === 'offer') return await this.onOffer(from, d.sid, d.sdp);
       if (d.type === 'answer') {
         const l = this.out.get(from);
@@ -267,6 +304,11 @@ export class ScreenShare {
         return;
       }
       if (d.type === 'bye') {
+        const r = this.relayOut.get(from);
+        if (r && r.sid === d.sid) {
+          r.stop();
+          this.relayOut.delete(from);
+        }
         const l = this.out.get(from);
         if (l && l.sid === d.sid) {
           l.pc.close();
@@ -284,13 +326,18 @@ export class ScreenShare {
   }
 
   private async onOffer(from: string, sid: string, sdp: string) {
-    if (this.watching !== from) return;
+    if (this.watching !== from || this.relayIn) return;
     this.inLink?.pc.close();
     const pc = new RTCPeerConnection(await this.d.ice());
     if (this.watching !== from) return pc.close();
     const link: Link = { pc, sid, queue: this.early.get(sid) ?? [], ready: false };
     this.early.delete(sid);
     this.inLink = link;
+    if (this.relayTimer) clearTimeout(this.relayTimer);
+    this.relayTimer = setTimeout(() => {
+      this.relayTimer = null;
+      if (this.inLink === link && pc.connectionState !== 'connected' && playableMime()) this.useRelay();
+    }, RELAY_AFTER);
     pc.ontrack = e => {
       if (this.inLink === link) this.d.onRemoteStream(e.streams[0] || new MediaStream([e.track]));
     };
@@ -305,11 +352,14 @@ export class ScreenShare {
       if (this.inLink !== link) return;
       if (st === 'connected') {
         if (lostTimer) clearTimeout(lostTimer);
+        if (this.relayTimer) clearTimeout(this.relayTimer);
+        this.relayTimer = null;
         if (this.wantTimer) clearTimeout(this.wantTimer);
         this.wantTimer = null;
         this.wantTries = 0;
       } else if (st === 'failed') {
-        this.askForStream();
+        if (playableMime()) this.useRelay();
+        else this.askForStream();
       } else if (st === 'disconnected') {
         lostTimer = setTimeout(() => {
           if (this.inLink === link && pc.connectionState !== 'connected') this.askForStream();
@@ -322,6 +372,105 @@ export class ScreenShare {
     const ans = await pc.createAnswer();
     await pc.setLocalDescription({ type: 'answer', sdp: stereo(ans.sdp || '') });
     this.d.send({ t: 'rtc', to: from, d: { type: 'answer', sid, sdp: pc.localDescription?.sdp || '' } });
+  }
+
+  /* ================= الشير الاحتياطي ================= */
+
+  /** عند اللي بيشيّر: متفرج طلب الصورة تعدي من السيرفر */
+  private startRelayTo(uid: string, sid: string, mime: string) {
+    const s = this.stream;
+    if (!s) return;
+    // الاتصال المباشر معاه مش شغال، نقفله
+    const l = this.out.get(uid);
+    if (l) {
+      l.pc.close();
+      this.out.delete(uid);
+    }
+    this.relayOut.get(uid)?.stop();
+    const br = Math.min(SHARE_QUALITY[this.d.quality()].br, RELAY_MAX_BR);
+    const r = RelaySender.create(uid, sid, mime, s, br, this.d, () => {
+      if (this.relayOut.get(uid) === r) this.d.onOutState?.(uid, 'relay');
+    });
+    if (!r) {
+      this.relayOut.delete(uid);
+      return;
+    }
+    this.relayOut.set(uid, r);
+    this.d.onOutState?.(uid, 'relay-asked');
+  }
+
+  /** نوقف الإرسال للناس اللي خرجت */
+  keepOnly(online: Set<string>) {
+    for (const [uid, r] of this.relayOut) {
+      if (online.has(uid)) continue;
+      r.stop();
+      this.relayOut.delete(uid);
+    }
+  }
+
+  /** عند المتفرج: نطلب الصورة تعدي من السيرفر */
+  private useRelay() {
+    const from = this.watching;
+    const mime = playableMime();
+    if (!from || !mime) return;
+    if (this.wantTimer) clearTimeout(this.wantTimer);
+    this.wantTimer = null;
+    if (this.relayTimer) clearTimeout(this.relayTimer);
+    this.relayTimer = null;
+    if (this.inLink) {
+      this.d.send({ t: 'rtc', to: from, d: { type: 'bye', sid: this.inLink.sid } });
+      this.inLink.pc.close();
+      this.inLink = null;
+      this.d.onRemoteStream(null);
+    }
+    this.stopRelayIn(false);
+    if (this.relayTries >= RELAY_TRIES) {
+      this.d.onRelaySrc(null);
+      this.d.onGiveUp?.();
+      return;
+    }
+    this.relayTries++;
+    const sid = newId();
+    const rx = new RelayReceiver(
+      () => this.d.video(),
+      url => {
+        if (this.relayIn?.rx === rx) this.d.onRelaySrc(url);
+      },
+      () => {
+        if (this.relayIn?.rx === rx) this.useRelay();
+      },
+      () => {
+        if (this.relayIn?.rx !== rx) return;
+        this.relayTries = 0;
+        this.d.onState?.('connected');
+      }
+    );
+    this.relayIn = { sid, rx };
+    this.d.onState?.('relay-wait');
+    this.d.send({ t: 'rtc', to: from, d: { type: 'relay', sid, m: mime } });
+    this.relayTimer = setTimeout(() => {
+      this.relayTimer = null;
+      if (this.relayIn?.rx === rx && !rx.isLive) this.useRelay();
+    }, RELAY_WAIT);
+  }
+
+  private stopRelayIn(clearVideo: boolean) {
+    if (this.relayTimer) clearTimeout(this.relayTimer);
+    this.relayTimer = null;
+    const r = this.relayIn;
+    if (!r) return;
+    this.relayIn = null;
+    if (this.watching) this.d.send({ t: 'rtc', to: this.watching, d: { type: 'bye', sid: r.sid } });
+    r.rx.dispose();
+    if (clearVideo) this.d.onRelaySrc(null);
+  }
+
+  /** قطعة فيديو جاية من السيرفر */
+  onBinary(buf: ArrayBuffer) {
+    const r = unpackRelay(buf);
+    if (!r || r.uid !== this.watching || !this.relayIn) return;
+    const c = unpackChunk(r.data);
+    if (c) this.relayIn.rx.push(c);
   }
 
   dispose() {

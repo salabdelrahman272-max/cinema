@@ -3,7 +3,7 @@
  * أي رسالة جاية من برّه بتعدّي على parseClientMessage قبل ما تتنفذ.
  */
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export type Gender = 'm' | 'f';
 
@@ -12,7 +12,9 @@ export const LIMITS = {
   chat: 2000,
   url: 2048,
   chatHistory: 200,
-  sdp: 20000
+  sdp: 20000,
+  /** أكبر قطعة فيديو بتعدي من السيرفر في الشير الاحتياطي */
+  relayFrame: 512 * 1024
 } as const;
 
 export const REACTIONS = ['❤️', '😂', '😮', '😭', '🔥', '🐰'] as const;
@@ -66,7 +68,12 @@ export type RtcSignal =
   | { type: 'offer'; sid: string; sdp: string }
   | { type: 'answer'; sid: string; sdp: string }
   | { type: 'ice'; sid: string; c: RTCIceCandidateLike | null }
-  | { type: 'bye'; sid: string };
+  | { type: 'bye'; sid: string }
+  /** المتفرج بيطلب الشير يعدي من السيرفر، m = نوع الفيديو اللي يقدر يشغله */
+  | { type: 'relay'; sid: string; m: string };
+
+/** أنواع الفيديو المسموحة في الشير الاحتياطي */
+export const RELAY_MIME_RE = /^video\/webm(;codecs=[a-z0-9.,]{1,40})?$/;
 
 export interface RTCIceCandidateLike {
   candidate: string;
@@ -185,6 +192,8 @@ export function parseSignal(x: unknown): RtcSignal | null {
     }
     case 'bye':
       return isId(sid) ? { type: 'bye', sid } : null;
+    case 'relay':
+      return isId(sid) && typeof o.m === 'string' && RELAY_MIME_RE.test(o.m) ? { type: 'relay', sid, m: o.m } : null;
   }
   return null;
 }
@@ -285,4 +294,67 @@ export function youtubeId(input: string): string | null {
 /** مكان الفيديو دلوقتي حسب حالة التشغيل ووقت السيرفر */
 export function positionAt(pb: Pick<Playback, 'p' | 'ct' | 'at'>, serverNow: number): number {
   return Math.max(0, pb.ct + (pb.p ? Math.max(0, serverNow - pb.at) / 1000 : 0));
+}
+
+/* ---------- الشير الاحتياطي: قطع فيديو بايناري بتعدي من السيرفر ---------- */
+// موقع ← سيرفر: [طول الـ uid][uid اللي رايحله][البيانات]
+// سيرفر ← موقع: [طول الـ uid][uid اللي باعت][البيانات]
+
+export function packRelay(uid: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(1 + uid.length + data.byteLength);
+  out[0] = uid.length;
+  for (let i = 0; i < uid.length; i++) out[1 + i] = uid.charCodeAt(i);
+  out.set(data, 1 + uid.length);
+  return out;
+}
+
+export function unpackRelay(buf: ArrayBuffer | Uint8Array): { uid: string; data: Uint8Array } | null {
+  const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const n = b[0];
+  if (!n || b.byteLength < 2 + n) return null;
+  let uid = '';
+  for (let i = 0; i < n; i++) uid += String.fromCharCode(b[1 + i]);
+  if (!isId(uid)) return null;
+  return { uid, data: b.subarray(1 + n) };
+}
+
+// جوه البيانات: [نوع 1=بداية 2=تكملة][رقم الستريم 4 بايت][الترتيب 4 بايت]
+// البداية فيها كمان [طول النوع][نوع الفيديو]، وبعدهم بايتات الفيديو
+export interface RelayChunk {
+  start: boolean;
+  stream: number;
+  seq: number;
+  mime?: string;
+  bytes: Uint8Array;
+}
+
+export function packChunk(c: RelayChunk): Uint8Array {
+  const mime = c.start ? (c.mime ?? '') : '';
+  const head = 9 + (c.start ? 1 + mime.length : 0);
+  const out = new Uint8Array(head + c.bytes.byteLength);
+  const v = new DataView(out.buffer);
+  out[0] = c.start ? 1 : 2;
+  v.setUint32(1, c.stream >>> 0);
+  v.setUint32(5, c.seq >>> 0);
+  if (c.start) {
+    out[9] = mime.length;
+    for (let i = 0; i < mime.length; i++) out[10 + i] = mime.charCodeAt(i);
+  }
+  out.set(c.bytes, head);
+  return out;
+}
+
+export function unpackChunk(b: Uint8Array): RelayChunk | null {
+  if (b.byteLength < 9 || (b[0] !== 1 && b[0] !== 2)) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const start = b[0] === 1;
+  const stream = v.getUint32(1);
+  const seq = v.getUint32(5);
+  if (!start) return { start, stream, seq, bytes: b.subarray(9) };
+  const n = b[9];
+  if (b.byteLength < 10 + n) return null;
+  let mime = '';
+  for (let i = 0; i < n; i++) mime += String.fromCharCode(b[10 + i]);
+  if (!RELAY_MIME_RE.test(mime)) return null;
+  return { start, stream, seq, mime, bytes: b.subarray(10 + n) };
 }

@@ -315,6 +315,54 @@ for (const before of ['browser', 'media'] as const) {
   });
 }
 
+/** شبكة قافلة الاتصال المباشر: WebRTC مايلاقيش طريق خالص (زي موبايل ورا CGNAT من غير TURN) */
+const NO_DIRECT = `
+  const Orig = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends Orig {
+    constructor(c, ...r) { super({ ...(c || {}), iceTransportPolicy: 'relay', iceServers: [] }, ...r); }
+  };`;
+
+const shareState = (p: Page) =>
+  p.evaluate(() => {
+    const v = document.querySelector<HTMLVideoElement>('#shareVideo')!;
+    return { w: v.videoWidth, t: v.currentTime, blob: (v.getAttribute('src') || '').startsWith('blob:') };
+  });
+
+test('screen share comes through the server when the direct connection cannot open', async ({ browser }) => {
+  const { a, b } = await pair(browser);
+  await b.ctx.addInitScript(NO_DIRECT);
+  await b.page.reload();
+  await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
+  await a.page.click('#shareBtn');
+  await expect(b.page.locator('#stage')).toHaveAttribute('data-view', 'share');
+  await expect(b.page.locator('#wait')).toContainText('بنوصّل شير');
+  await expect.poll(async () => (await shareState(b.page)).w, { timeout: 45_000 }).toBeGreaterThan(0);
+  const s1 = await shareState(b.page);
+  expect(s1.blob).toBe(true);
+  await expect(b.page.locator('#wait')).toBeHidden();
+  await expect(a.page.locator('#badge')).toContainText('عن طريق السيرفر');
+  // الصورة شغالة فعلاً مش واقفة
+  await expect.poll(async () => (await shareState(b.page)).t, { timeout: 10_000 }).toBeGreaterThan(s1.t + 1);
+
+  await a.page.click('#stopShareBtn');
+  await expect(b.page.locator('#stage')).toHaveAttribute('data-view', 'idle');
+});
+
+test('server share starts right away when forced, and survives a refresh', async ({ browser }) => {
+  const { a, b } = await pair(browser);
+  await b.page.evaluate(() => localStorage.setItem('cinema.shareRelay', '1'));
+  await b.page.reload();
+  await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
+  await a.page.click('#shareBtn');
+  await expect.poll(async () => (await shareState(b.page)).w, { timeout: 20_000 }).toBeGreaterThan(0);
+  expect((await shareState(b.page)).blob).toBe(true);
+  await b.page.reload();
+  await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
+  await expect.poll(async () => (await shareState(b.page)).w, { timeout: 20_000 }).toBeGreaterThan(0);
+  const t = (await shareState(b.page)).t;
+  await expect.poll(async () => (await shareState(b.page)).t, { timeout: 10_000 }).toBeGreaterThan(t + 1);
+});
+
 test('shared browser: both join the same session, navigate, and close', async ({ browser, request }) => {
   const { a, b } = await pair(browser);
   await a.page.click('#hbBtn');
