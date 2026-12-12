@@ -3,7 +3,13 @@ import { packChunk, packRelay, type RelayChunk } from '@cinema/shared';
 /**
  * الشير الاحتياطي: لو الاتصال المباشر بين الجهازين مش راضي يفتح
  * (شبكات موبايل وراوترات قافلة)، الصورة بتتسجل قطع صغيرة وتعدي من سيرفر الموقع.
- * متأخرة ثانية أو اتنين عن الأصل، بس شغالة على أي شبكة ومن غير TURN.
+ *
+ * عشان مايعلقش:
+ * - اللي بيشيّر بيقيس سرعة الرفع عنده وبيغير الجودة (الدقة والفريمات والبتريت) على قدها
+ * - لو النت اتخنق بيرمي الصور القديمة بدل ما يكومها
+ * - المتفرج عنده مخزن صغير (حوالي ثانية ونص) بيمتص تقطيع النت، وبيسرّع أو يبطّأ التشغيل
+ *   شوية صغيرين عشان يفضل قريب من اللايف من غير قفزات
+ * - تغيير الجودة بيكمل على نفس الفيديو عند المتفرج من غير ما الصورة تقف
  */
 
 /** أنواع الفيديو بالترتيب: vp8 أخف على جهاز اللي بيشيّر */
@@ -25,11 +31,26 @@ function recordMime(want: string, media: MediaStream): string | null {
   return null;
 }
 
+/** درجات الجودة من الأعلى للأقل */
+export const RELAY_TIERS = [
+  { br: 2_200_000, h: 720, fps: 30 },
+  { br: 1_500_000, h: 720, fps: 30 },
+  { br: 1_000_000, h: 540, fps: 30 },
+  { br: 700_000, h: 432, fps: 25 },
+  { br: 450_000, h: 360, fps: 24 },
+  { br: 280_000, h: 288, fps: 20 }
+] as const;
+
 const PIECE = 256 * 1024;
-/** لو اللي مستني يتبعت عدّى ده، النت مش ملاحق: نوقف ونبدأ بجودة أقل */
-const CONGESTED = 1_500_000;
-const DRAINED = 200_000;
-const SLICE_MS = 250;
+const SLICE_MS = 200;
+/** متكوم أكتر من كده = النت مش ملاحق: ننزل درجة */
+const SOFT = 220_000;
+/** متكوم أكتر من كده = النت واقف: نرمي الصور لحد ما يفضى */
+const HARD = 900_000;
+const DRAINED = 80_000;
+/** لو فاضي المدة دي كلها نجرب درجة أعلى */
+const UPGRADE_AFTER = 20_000;
+const CHANGE_GAP = 3000;
 
 interface SendDeps {
   sendBinary(b: Uint8Array): boolean;
@@ -39,44 +60,73 @@ interface SendDeps {
 /** عند اللي بيشيّر: تسجيل وإرسال لمتفرج واحد */
 export class RelaySender {
   private rec: MediaRecorder | null = null;
+  private media: MediaStream;
   private stream = 0;
   private seq = 0;
+  private gen = 0;
   private q: Promise<void> = Promise.resolve();
-  private wait: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private live = false;
+  private tier: number;
+  private top: number;
+  private paused = false;
+  private monitor: ReturnType<typeof setInterval>;
+  private lastChange = 0;
+  private calmSince = Date.now();
+  private sent = 0;
+  private lastSent = 0;
+  private lastBuf = 0;
+  private lastAt = Date.now();
+  /** سرعة الرفع الفعلية بالبايت في الثانية (بتتقاس لما النت يبقى مزنوق) */
+  private uplink = 0;
   readonly mime: string;
 
   private constructor(
     private to: string,
     readonly sid: string,
     mime: string,
-    private media: MediaStream,
-    private br: number,
+    src: MediaStream,
+    maxBr: number,
     private d: SendDeps,
-    private onLive: () => void
+    private onLive: (label: string) => void
   ) {
     this.mime = mime;
-    this.begin();
+    // نسخة خاصة بالشير ده عشان نصغّر الصورة من غير ما نأثر على الباقي
+    this.media = new MediaStream(src.getTracks().map(t => t.clone()));
+    const top = RELAY_TIERS.findIndex(t => t.br <= maxBr);
+    this.top = top < 0 ? RELAY_TIERS.length - 1 : top;
+    this.tier = Math.max(this.top, 1);
+    this.monitor = setInterval(() => this.check(), 1000);
+    void this.begin();
   }
 
-  static create(to: string, sid: string, want: string, media: MediaStream, br: number, d: SendDeps, onLive: () => void) {
+  static create(to: string, sid: string, want: string, media: MediaStream, maxBr: number, d: SendDeps, onLive: (label: string) => void) {
     const mime = recordMime(want, media);
-    return mime ? new RelaySender(to, sid, mime, media, br, d, onLive) : null;
+    return mime ? new RelaySender(to, sid, mime, media, maxBr, d, onLive) : null;
   }
 
-  private begin() {
-    if (this.stopped) return;
+  get label() {
+    return `${RELAY_TIERS[this.tier].h}p`;
+  }
+
+  private async begin() {
+    const g = ++this.gen;
+    const t = RELAY_TIERS[this.tier];
+    for (const v of this.media.getVideoTracks()) {
+      v.contentHint = 'motion';
+      await v.applyConstraints({ height: { ideal: t.h, max: t.h }, frameRate: { ideal: t.fps, max: t.fps } }).catch(() => {});
+    }
+    if (g !== this.gen || this.stopped || this.paused) return;
     this.stream = (Math.random() * 0xffffffff) >>> 0;
     this.seq = 0;
     let rec: MediaRecorder;
     try {
       rec = new MediaRecorder(this.media, {
         mimeType: this.mime,
-        videoBitsPerSecond: this.br,
+        videoBitsPerSecond: t.br,
         audioBitsPerSecond: 128_000,
-        // Chrome الجديد: صورة كاملة كل 3 ثواني
-        videoKeyFrameIntervalDuration: 3000
+        // Chrome الجديد: صورة كاملة كل ثانيتين
+        videoKeyFrameIntervalDuration: 2000
       } as MediaRecorderOptions);
     } catch (e) {
       console.warn('relay rec', e);
@@ -93,25 +143,79 @@ export class RelaySender {
         if (this.rec === rec && this.stream === id) this.send(bytes);
       });
     };
-    rec.onerror = () => this.restart(false);
+    rec.onerror = () => {
+      if (this.rec === rec) this.switchTo(this.tier);
+    };
     rec.start(SLICE_MS);
   }
 
   private send(bytes: Uint8Array) {
-    if (this.d.buffered() > CONGESTED) return this.restart(true);
-    for (let i = 0; i < bytes.byteLength || i === 0; i += PIECE) {
+    for (let i = 0; i < bytes.byteLength; i += PIECE) {
       const start = this.seq === 0;
       const data = packChunk({ start, stream: this.stream, seq: this.seq++, mime: this.mime, bytes: bytes.subarray(i, i + PIECE) });
-      if (!this.d.sendBinary(packRelay(this.to, data))) return this.restart(false);
+      const out = packRelay(this.to, data);
+      if (!this.d.sendBinary(out)) {
+        // الاتصال بالسيرفر وقع: نبدأ ستريم جديد أول ما يرجع
+        this.halt();
+        this.paused = true;
+        return;
+      }
+      this.sent += out.byteLength;
     }
     if (!this.live) {
       this.live = true;
-      this.onLive();
+      this.onLive(this.label);
     }
   }
 
-  /** نبدأ ستريم جديد بعد ما اللي متكوم يتبعت (المتفرج بيبدأ من أول ما يوصله أوله) */
-  private restart(slower: boolean) {
+  /** كل ثانية: نقيس سرعة الرفع ونقرر الجودة */
+  private check() {
+    if (this.stopped) return;
+    const now = Date.now();
+    const buf = this.d.buffered();
+    const dt = Math.max(0.2, (now - this.lastAt) / 1000);
+    const drained = (this.sent - this.lastSent - (buf - this.lastBuf)) / dt;
+    // القياس بيبقى حقيقي بس لما فيه حاجة مستنية تتبعت
+    if (this.lastBuf > 16_000 && drained > 0) this.uplink = this.uplink ? this.uplink * 0.6 + drained * 0.4 : drained;
+    this.lastSent = this.sent;
+    this.lastBuf = buf;
+    this.lastAt = now;
+
+    if (this.paused) {
+      if (buf < DRAINED) {
+        this.paused = false;
+        this.switchTo(this.fitTier(this.tier + 1));
+      }
+      return;
+    }
+    if (buf > HARD) {
+      // النت واقف: نوقف التسجيل ونرمي اللي فات بدل ما نكومه
+      this.halt();
+      this.paused = true;
+      this.calmSince = now;
+      return;
+    }
+    if (buf > SOFT) {
+      this.calmSince = now;
+      if (now - this.lastChange > CHANGE_GAP && this.tier < RELAY_TIERS.length - 1) this.switchTo(this.fitTier(this.tier + 1));
+      return;
+    }
+    if (buf > 32_000) this.calmSince = now;
+    else if (now - this.calmSince > UPGRADE_AFTER && this.tier > this.top && now - this.lastChange > UPGRADE_AFTER) {
+      this.calmSince = now;
+      this.switchTo(this.tier - 1);
+    }
+  }
+
+  /** درجة min أو أقل، لو سرعة الرفع المقاسة مش هتشيلها */
+  private fitTier(min: number) {
+    let i = Math.min(min, RELAY_TIERS.length - 1);
+    if (this.uplink) while (i < RELAY_TIERS.length - 1 && RELAY_TIERS[i].br + 140_000 > this.uplink * 8 * 0.8) i++;
+    return i;
+  }
+
+  private halt() {
+    this.gen++;
     const old = this.rec;
     this.rec = null;
     try {
@@ -119,54 +223,66 @@ export class RelaySender {
     } catch {
       /* */
     }
-    if (slower) this.br = Math.max(300_000, Math.round(this.br * 0.7));
-    if (this.wait || this.stopped) return;
-    const check = () => {
-      this.wait = null;
-      if (this.stopped) return;
-      if (this.d.buffered() > DRAINED) this.wait = setTimeout(check, 300);
-      else this.begin();
-    };
-    this.wait = setTimeout(check, 300);
+  }
+
+  /** ستريم جديد بالجودة الجديدة، والمتفرج بيكمّله على نفس الفيديو */
+  private switchTo(tier: number) {
+    this.halt();
+    this.tier = tier;
+    this.lastChange = Date.now();
+    if (this.live) this.onLive(this.label);
+    void this.begin();
   }
 
   stop() {
     this.stopped = true;
-    if (this.wait) clearTimeout(this.wait);
-    const r = this.rec;
-    this.rec = null;
-    try {
-      if (r && r.state !== 'inactive') r.stop();
-    } catch {
-      /* */
-    }
+    clearInterval(this.monitor);
+    this.halt();
+    this.media.getTracks().forEach(t => t.stop());
   }
+}
+
+/** المتفرج بيحاول يفضل متأخر بالقدر ده عن اللايف: كفاية يمتص تقطيع النت */
+const TARGET = 1.4;
+/** متأخر أكتر من كده: نقفز */
+const JUMP = 5;
+/** بعد ما الصورة تقف لأن البيانات خلصت، نستنى القدر ده يتجمع قبل ما نكمل */
+const RESUME = 0.8;
+
+interface Piece {
+  bytes: Uint8Array;
+  /** أول قطعة في ستريم جديد بنفس النوع (الجودة اتغيرت) */
+  init: boolean;
 }
 
 /** عند المتفرج: بيجمع القطع ويشغلها في عنصر الفيديو */
 export class RelayReceiver {
   private ms: MediaSource | null = null;
   private sb: SourceBuffer | null = null;
+  private mime = '';
   private url = '';
-  private queue: Uint8Array[] = [];
+  private queue: Piece[] = [];
   private stream = -1;
   private next = 0;
   private live = false;
   private dead = false;
+  private holding = true;
   private lastAt = Date.now();
-  private watchdog: ReturnType<typeof setInterval>;
+  private timer: ReturnType<typeof setInterval>;
+  private onWaiting = () => {
+    // البيانات خلصت: نوقف لحظة لحد ما يتجمع شوية بدل التقطيع
+    if (this.live && !this.dead) this.hold();
+  };
 
   constructor(
     private video: () => HTMLVideoElement,
     private onUrl: (url: string) => void,
     /** قطعة ضاعت أو التشغيل وقع: لازم نطلب من الأول */
     private onBroken: () => void,
+    /** أول مرة الصورة تجهز للتشغيل */
     private onLive: () => void
   ) {
-    // لو القطع وقفت فجأة بعد ما الصورة اشتغلت، نطلب من الأول
-    this.watchdog = setInterval(() => {
-      if (this.live && Date.now() - this.lastAt > 6000) this.broken();
-    }, 2000);
+    this.timer = setInterval(() => this.tick(), 250);
   }
 
   get isLive() {
@@ -177,30 +293,38 @@ export class RelayReceiver {
     if (this.dead) return;
     this.lastAt = Date.now();
     if (c.start) {
-      this.reset(c.mime!);
+      const same = !!this.sb && this.ms?.readyState === 'open' && c.mime === this.mime;
+      if (!same) this.reset(c.mime!);
       this.stream = c.stream;
       this.next = c.seq + 1;
+      this.queue.push({ bytes: c.bytes, init: same });
     } else {
       // قطع من ستريم قديم أو قبل ما البداية توصل: نتجاهلها
       if (c.stream !== this.stream) return;
       if (c.seq !== this.next) return this.broken();
       this.next++;
+      this.queue.push({ bytes: c.bytes, init: false });
     }
-    this.queue.push(c.bytes);
     this.pump();
   }
 
   private reset(mime: string) {
     this.teardown();
+    this.mime = mime;
+    this.holding = true;
     const ms = new MediaSource();
     this.ms = ms;
     this.url = URL.createObjectURL(ms);
+    const v = this.video();
+    v.removeEventListener('waiting', this.onWaiting);
+    v.addEventListener('waiting', this.onWaiting);
     ms.addEventListener(
       'sourceopen',
       () => {
         if (this.ms !== ms) return;
         try {
           const sb = ms.addSourceBuffer(mime);
+          // الوقت بيكمل ورا بعضه حتى لو الجودة اتغيرت في النص
           sb.mode = 'sequence';
           sb.addEventListener('updateend', () => this.pump());
           sb.addEventListener('error', () => this.broken());
@@ -225,14 +349,25 @@ export class RelayReceiver {
       sb.remove(0, v.currentTime - 10);
       return;
     }
-    if (!this.queue.length) return this.catchUp();
-    const parts = this.queue.splice(0);
-    const all = parts.length === 1 ? parts[0] : concat(parts);
+    if (!this.queue.length) return;
+    // ستريم جديد: نبدأ قراية من أوله، والوقت يكمل من مكانه
+    let n = 0;
+    if (this.queue[0].init) {
+      try {
+        sb.abort();
+      } catch {
+        /* */
+      }
+      n = 1;
+    }
+    while (n < this.queue.length && !this.queue[n].init) n++;
+    const parts = this.queue.splice(0, Math.max(1, n));
+    const all = parts.length === 1 ? parts[0].bytes : concat(parts.map(p => p.bytes));
     try {
       sb.appendBuffer(all);
     } catch (e) {
       if ((e as Error)?.name === 'QuotaExceededError' && sb.buffered.length) {
-        this.queue.unshift(all);
+        this.queue.unshift({ bytes: all, init: false });
         sb.remove(0, Math.max(sb.buffered.start(0) + 1, v.currentTime - 2));
       } else {
         console.warn('relay append', e);
@@ -241,18 +376,39 @@ export class RelayReceiver {
     }
   }
 
-  /** نفضل قريبين من اللايف: لو اتأخرنا أكتر من 3 ثواني نقفز */
-  private catchUp() {
+  private hold() {
+    this.holding = true;
+    const v = this.video();
+    if (!v.paused) v.pause();
+  }
+
+  /** كل ربع ثانية: نضبط المسافة عن اللايف */
+  private tick() {
+    if (this.dead) return;
+    if (this.live && Date.now() - this.lastAt > 6000) return this.broken();
     const sb = this.sb;
     if (!sb?.buffered.length) return;
     const v = this.video();
     const end = sb.buffered.end(sb.buffered.length - 1);
     const start = sb.buffered.start(0);
-    if (v.currentTime < start || end - v.currentTime > 3) v.currentTime = Math.max(start, end - 0.6);
-    if (!this.live && end > 0) {
-      this.live = true;
-      this.onLive();
+    if (v.currentTime < start) v.currentTime = start;
+    let lag = end - v.currentTime;
+    if (lag > JUMP) {
+      v.currentTime = Math.max(start, end - TARGET);
+      lag = TARGET;
     }
+    if (this.holding) {
+      if (lag < (this.live ? RESUME : TARGET)) return;
+      this.holding = false;
+      if (!this.live) {
+        this.live = true;
+        this.onLive();
+      } else v.play().catch(() => {});
+      return;
+    }
+    // نسرّع أو نبطّأ شوية صغيرين (الصوت بيفضل طبيعي) بدل القفز
+    const rate = lag > TARGET + 1.2 ? 1.12 : lag > TARGET + 0.5 ? 1.05 : lag < TARGET - 0.7 ? 0.95 : 1;
+    if (v.playbackRate !== rate) v.playbackRate = rate;
   }
 
   private broken() {
@@ -279,7 +435,10 @@ export class RelayReceiver {
 
   dispose() {
     this.dead = true;
-    clearInterval(this.watchdog);
+    clearInterval(this.timer);
+    const v = this.video();
+    v.removeEventListener('waiting', this.onWaiting);
+    if (v.playbackRate !== 1) v.playbackRate = 1;
     this.teardown();
   }
 }

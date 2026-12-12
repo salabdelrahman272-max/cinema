@@ -117,6 +117,7 @@ export class RoomView {
       buffered: () => this.sock.buffered,
       video: () => $<HTMLVideoElement>('#shareVideo', this.root),
       onRelaySrc: url => this.onRelaySrc(url),
+      onRelayPlay: () => this.playRemote($<HTMLVideoElement>('#shareVideo', this.root)),
       forceRelay: () => {
         try {
           return localStorage.getItem('cinema.shareRelay') === '1';
@@ -429,7 +430,7 @@ export class RoomView {
     const parts = ['انت بتشيّر'];
     for (const [uid, st] of this.shareOut) {
       const n = this.nameOf(uid);
-      parts.push(st === 'connected' ? `وصل لـ${n} ✓` : st === 'relay' ? `وصل لـ${n} عن طريق السيرفر ✓` : st === 'failed' || st === 'disconnected' ? `موصلش لـ${n}` : st === 'closed' ? '' : `بيوصل لـ${n}…`);
+      parts.push(st === 'connected' ? `وصل لـ${n} ✓` : st.startsWith('relay:') ? `وصل لـ${n} عن طريق السيرفر ✓ ${st.slice(6)}` : st === 'relay-asked' ? `بيوصل لـ${n} عن طريق السيرفر…` : st === 'failed' || st === 'disconnected' ? `موصلش لـ${n}` : st === 'closed' ? '' : `بيوصل لـ${n}…`);
     }
     if (parts.length === 1) parts.push('مستني التاني يفتح');
     return parts.filter(Boolean).join(' · ');
@@ -875,9 +876,10 @@ export class RoomView {
       if (v.getAttribute('src') && this.sharer !== this.me) this.clearShareVideo();
       return;
     }
+    // التشغيل بيبدأ لما يتجمع شوية (onRelayPlay)، مش أول ما أول قطعة توصل
+    v.autoplay = false;
     v.srcObject = null;
     v.src = url;
-    this.playRemote(v);
   }
 
   private onRemoteStream(s: MediaStream | null) {
@@ -887,6 +889,7 @@ export class RoomView {
       return;
     }
     if (v.getAttribute('src')) v.removeAttribute('src');
+    v.autoplay = true;
     v.srcObject = s;
     this.playRemote(v);
   }

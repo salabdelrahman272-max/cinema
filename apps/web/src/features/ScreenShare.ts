@@ -25,6 +25,8 @@ interface Deps {
   buffered(): number;
   video(): HTMLVideoElement;
   onRelaySrc(url: string | null): void;
+  /** الصورة الاحتياطية اتجمع منها كفاية: نبدأ التشغيل */
+  onRelayPlay(): void;
   /** للتجربة: نروح للطريق الاحتياطي على طول */
   forceRelay?(): boolean;
 }
@@ -42,7 +44,7 @@ const RELAY_AFTER = 12000;
 const RELAY_WAIT = 10000;
 const RELAY_TRIES = 3;
 /** أعلى جودة للشير الاحتياطي عشان النت يلاحق */
-const RELAY_MAX_BR = 1_800_000;
+const RELAY_MAX_BR = 2_200_000;
 
 interface Link {
   pc: RTCPeerConnection;
@@ -155,6 +157,7 @@ export class ScreenShare {
     const link: Link = { pc, sid: newId(), queue: [], ready: false };
     this.out.set(uid, link);
     s.getTracks().forEach(t => pc.addTrack(t, s));
+    this.tune(pc);
     pc.onicecandidate = e => this.d.send({ t: 'rtc', to: uid, d: { type: 'ice', sid: link.sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') this.tune(pc);
@@ -177,6 +180,7 @@ export class ScreenShare {
         if (sender.track.kind === 'video') {
           p.encodings[0].maxBitrate = q.br;
           p.encodings[0].maxFramerate = q.fps;
+          (p.encodings[0] as RTCRtpEncodingParameters & { networkPriority?: string }).networkPriority = 'high';
           (p as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
         } else {
           p.encodings[0].maxBitrate = 192_000;
@@ -339,6 +343,12 @@ export class ScreenShare {
       if (this.inLink === link && pc.connectionState !== 'connected' && playableMime()) this.useRelay();
     }, RELAY_AFTER);
     pc.ontrack = e => {
+      // مخزن صغير عند المتفرج يمتص تقطيع النت (Chrome)
+      try {
+        (e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = 250;
+      } catch {
+        /* */
+      }
       if (this.inLink === link) this.d.onRemoteStream(e.streams[0] || new MediaStream([e.track]));
     };
     pc.onicecandidate = e => {
@@ -388,8 +398,8 @@ export class ScreenShare {
     }
     this.relayOut.get(uid)?.stop();
     const br = Math.min(SHARE_QUALITY[this.d.quality()].br, RELAY_MAX_BR);
-    const r = RelaySender.create(uid, sid, mime, s, br, this.d, () => {
-      if (this.relayOut.get(uid) === r) this.d.onOutState?.(uid, 'relay');
+    const r = RelaySender.create(uid, sid, mime, s, br, this.d, label => {
+      if (this.relayOut.get(uid) === r) this.d.onOutState?.(uid, `relay:${label}`);
     });
     if (!r) {
       this.relayOut.delete(uid);
@@ -443,6 +453,7 @@ export class ScreenShare {
         if (this.relayIn?.rx !== rx) return;
         this.relayTries = 0;
         this.d.onState?.('connected');
+        this.d.onRelayPlay();
       }
     );
     this.relayIn = { sid, rx };

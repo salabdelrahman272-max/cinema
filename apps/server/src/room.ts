@@ -226,7 +226,8 @@ export class CinemaRoom extends DurableObject<Env> {
     const r = unpackRelay(raw);
     if (!r || r.uid === me.uid) return;
     const out = packRelay(me.uid, r.data);
-    for (const s of this.socketsOf(r.uid)) {
+    // الـ uid متسجل كـ tag على كل اتصال، فمش محتاجين نفك كل الاتصالات
+    for (const s of this.ctx.getWebSockets(r.uid)) {
       try {
         s.send(out);
       } catch {

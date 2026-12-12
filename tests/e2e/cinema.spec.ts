@@ -363,6 +363,54 @@ test('server share starts right away when forced, and survives a refresh', async
   await expect.poll(async () => (await shareState(b.page)).t, { timeout: 10_000 }).toBeGreaterThan(t + 1);
 });
 
+/** بيعد مرات وقوف الصورة عند المتفرج وبيقيس قد إيه الفيديو مشي في المدة دي */
+async function smoothness(p: Page, ms: number) {
+  await p.evaluate(() => {
+    const v = document.querySelector<HTMLVideoElement>('#shareVideo')!;
+    (window as unknown as { __stalls: number }).__stalls = 0;
+    v.addEventListener('waiting', () => (window as unknown as { __stalls: number }).__stalls++);
+  });
+  const t0 = (await shareState(p)).t;
+  await p.waitForTimeout(ms);
+  return p.evaluate(t0 => {
+    const v = document.querySelector<HTMLVideoElement>('#shareVideo')!;
+    const end = v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
+    return { moved: v.currentTime - t0, stalls: (window as unknown as { __stalls: number }).__stalls, lag: end - v.currentTime };
+  }, t0);
+}
+
+test('server share plays smoothly close to live', async ({ browser }) => {
+  const { a, b } = await pair(browser);
+  await b.page.evaluate(() => localStorage.setItem('cinema.shareRelay', '1'));
+  await b.page.reload();
+  await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
+  await a.page.click('#shareBtn');
+  await expect.poll(async () => (await shareState(b.page)).w, { timeout: 20_000 }).toBeGreaterThan(0);
+  const r = await smoothness(b.page, 12_000);
+  console.log('[relay] smooth', JSON.stringify(r));
+  expect(r.moved).toBeGreaterThan(10.5);
+  expect(r.stalls).toBeLessThanOrEqual(1);
+  expect(r.lag).toBeLessThan(3);
+});
+
+test('server share lowers its quality on a slow upload and keeps playing', async ({ browser }) => {
+  const { a, b } = await pair(browser);
+  await b.page.evaluate(() => localStorage.setItem('cinema.shareRelay', '1'));
+  await b.page.reload();
+  await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
+  // رفع بطيء عند اللي بيشيّر (حوالي 700 كيلوبت)
+  const cdp = await a.ctx.newCDPSession(a.page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 60, downloadThroughput: 5_000_000, uploadThroughput: 90_000 });
+  await a.page.click('#shareBtn');
+  await expect.poll(async () => (await shareState(b.page)).w, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect(a.page.locator('#badge')).not.toContainText('720p', { timeout: 30_000 });
+  console.log('[relay] badge', await a.page.locator('#badge').textContent());
+  const r = await smoothness(b.page, 12_000);
+  console.log('[relay] slow', JSON.stringify(r));
+  expect(r.moved).toBeGreaterThan(8);
+});
+
 test('shared browser: both join the same session, navigate, and close', async ({ browser, request }) => {
   const { a, b } = await pair(browser);
   await a.page.click('#hbBtn');
