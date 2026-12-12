@@ -38,7 +38,8 @@ export const RELAY_TIERS = [
   { br: 1_000_000, h: 540, fps: 30 },
   { br: 700_000, h: 432, fps: 25 },
   { br: 450_000, h: 360, fps: 24 },
-  { br: 280_000, h: 288, fps: 20 }
+  { br: 280_000, h: 288, fps: 20 },
+  { br: 160_000, h: 240, fps: 15 }
 ] as const;
 
 const PIECE = 256 * 1024;
