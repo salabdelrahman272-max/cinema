@@ -37,3 +37,12 @@ describe('الشير الاحتياطي', () => {
     expect(parseSignal({ type: 'relay', sid: 'x', m: 'video/webm' })).toBeNull();
   });
 });
+
+describe('تأكيد الوصول', () => {
+  it('بيقبل أرقام صحيحة بس', () => {
+    expect(parseSignal({ type: 'ack', sid: 'abcdef12', s: 4294967295, q: 12 })).toEqual({ type: 'ack', sid: 'abcdef12', s: 4294967295, q: 12 });
+    expect(parseSignal({ type: 'ack', sid: 'abcdef12', s: -1, q: 1 })).toBeNull();
+    expect(parseSignal({ type: 'ack', sid: 'abcdef12', s: 1.5, q: 1 })).toBeNull();
+    expect(parseSignal({ type: 'ack', sid: 'abcdef12', s: 1 })).toBeNull();
+  });
+});

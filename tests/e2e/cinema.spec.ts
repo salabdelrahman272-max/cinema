@@ -393,21 +393,36 @@ test('server share plays smoothly close to live', async ({ browser }) => {
   expect(r.lag).toBeLessThan(3);
 });
 
-test('server share lowers its quality on a slow upload and keeps playing', async ({ browser }) => {
+test('server share lowers its quality when the watcher has slow internet, and keeps playing', async ({ browser }) => {
   const { a, b } = await pair(browser);
+  // نت أرنوبة بطيء: كل اللي جاي من السيرفر بيعدي بحوالي 1 ميجابت بس
+  await b.page.routeWebSocket(/\/api\/rooms\/[^/]+\/ws/, ws => {
+    const server = ws.connectToServer();
+    const q: (string | Buffer)[] = [];
+    let budget = 0;
+    ws.onMessage(m => server.send(m));
+    server.onMessage(m => q.push(m));
+    const t = setInterval(() => {
+      budget = Math.min(budget + 6000, 24_000);
+      while (q.length && budget > 0) {
+        const m = q.shift()!;
+        if (typeof m !== 'string') budget -= m.length;
+        ws.send(m);
+      }
+    }, 50);
+    ws.onClose(() => clearInterval(t));
+    server.onClose(() => clearInterval(t));
+  });
   await b.page.evaluate(() => localStorage.setItem('cinema.shareRelay', '1'));
   await b.page.reload();
   await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
-  // رفع بطيء عند اللي بيشيّر (حوالي 700 كيلوبت)
-  const cdp = await a.ctx.newCDPSession(a.page);
-  await cdp.send('Network.enable');
-  await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 60, downloadThroughput: 5_000_000, uploadThroughput: 90_000 });
   await a.page.click('#shareBtn');
   await expect.poll(async () => (await shareState(b.page)).w, { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(a.page.locator('#badge')).not.toContainText('720p', { timeout: 30_000 });
   console.log('[relay] badge', await a.page.locator('#badge').textContent());
+  await b.page.waitForTimeout(5000);
   const r = await smoothness(b.page, 12_000);
-  console.log('[relay] slow', JSON.stringify(r));
+  console.log('[relay] slow', JSON.stringify(r), await a.page.locator('#badge').textContent());
   expect(r.moved).toBeGreaterThan(8);
 });
 

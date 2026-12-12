@@ -43,10 +43,10 @@ export const RELAY_TIERS = [
 
 const PIECE = 256 * 1024;
 const SLICE_MS = 200;
-/** متكوم أكتر من كده = النت مش ملاحق: ننزل درجة */
-const SOFT = 220_000;
-/** متكوم أكتر من كده = النت واقف: نرمي الصور لحد ما يفضى */
-const HARD = 900_000;
+/** اللي اتبعت ولسه ماوصلش أكتر من كده = النت مش ملاحق: ننزل درجة */
+const SOFT = 300_000;
+/** أكتر من كده = النت واقف: نرمي الصور لحد ما يفضى */
+const HARD = 1_000_000;
 const DRAINED = 80_000;
 /** لو فاضي المدة دي كلها نجرب درجة أعلى */
 const UPGRADE_AFTER = 20_000;
@@ -77,8 +77,12 @@ export class RelaySender {
   private lastSent = 0;
   private lastBuf = 0;
   private lastAt = Date.now();
-  /** سرعة الرفع الفعلية بالبايت في الثانية (بتتقاس لما النت يبقى مزنوق) */
+  /** سرعة التوصيل الفعلية لحد المتفرج بالبايت في الثانية (بتتقاس لما النت يبقى مزنوق) */
   private uplink = 0;
+  /** كل قطعة اتبعتت ومجموع البايتات لحد آخرها، عشان نعرف وصل قد إيه من تأكيدات المتفرج */
+  private log: { s: number; q: number; total: number }[] = [];
+  private acked = 0;
+  private lastAcked = 0;
   readonly mime: string;
 
   private constructor(
@@ -161,6 +165,8 @@ export class RelaySender {
         return;
       }
       this.sent += out.byteLength;
+      this.log.push({ s: this.stream, q: this.seq - 1, total: this.sent });
+      if (this.log.length > 3000) this.log.splice(0, 1000);
     }
     if (!this.live) {
       this.live = true;
@@ -168,15 +174,26 @@ export class RelaySender {
     }
   }
 
-  /** كل ثانية: نقيس سرعة الرفع ونقرر الجودة */
+  /** المتفرج بيأكد آخر قطعة وصلته */
+  ack(s: number, q: number) {
+    const i = this.log.findIndex(e => e.s === s && e.q === q);
+    if (i < 0) return;
+    this.acked = Math.max(this.acked, this.log[i].total);
+    this.log.splice(0, i + 1);
+  }
+
+  /** كل ثانية: نقيس النت شايل قد إيه ونقرر الجودة */
   private check() {
     if (this.stopped) return;
     const now = Date.now();
-    const buf = this.d.buffered();
     const dt = Math.max(0.2, (now - this.lastAt) / 1000);
-    const drained = (this.sent - this.lastSent - (buf - this.lastBuf)) / dt;
-    // القياس بيبقى حقيقي بس لما فيه حاجة مستنية تتبعت
-    if (this.lastBuf > 16_000 && drained > 0) this.uplink = this.uplink ? this.uplink * 0.6 + drained * 0.4 : drained;
+    // اللي لسه ماوصلش للمتفرج: سواء عندي أو في النص أو عند نته هو
+    const inflight = this.live ? this.sent - this.acked : 0;
+    const buf = Math.max(this.d.buffered(), inflight);
+    const delivered = (this.acked - this.lastAcked) / dt;
+    // القياس بيبقى حقيقي بس لما النت مزنوق وفيه حاجة مستنية
+    if (this.lastBuf > 64_000 && delivered > 0) this.uplink = this.uplink ? this.uplink * 0.6 + delivered * 0.4 : delivered;
+    this.lastAcked = this.acked;
     this.lastSent = this.sent;
     this.lastBuf = buf;
     this.lastAt = now;
@@ -268,6 +285,8 @@ export class RelayReceiver {
   private dead = false;
   private holding = true;
   private lastAt = Date.now();
+  private got: { s: number; q: number } | null = null;
+  private sentAck = '';
   private timer: ReturnType<typeof setInterval>;
   private onWaiting = () => {
     // البيانات خلصت: نوقف لحظة لحد ما يتجمع شوية بدل التقطيع
@@ -280,7 +299,9 @@ export class RelayReceiver {
     /** قطعة ضاعت أو التشغيل وقع: لازم نطلب من الأول */
     private onBroken: () => void,
     /** أول مرة الصورة تجهز للتشغيل */
-    private onLive: () => void
+    private onLive: () => void,
+    /** آخر قطعة وصلت، بيتبعت للي بيشيّر */
+    private onAck: (s: number, q: number) => void = () => {}
   ) {
     this.timer = setInterval(() => this.tick(), 250);
   }
@@ -305,6 +326,7 @@ export class RelayReceiver {
       this.next++;
       this.queue.push({ bytes: c.bytes, init: false });
     }
+    this.got = { s: c.stream, q: c.seq };
     this.pump();
   }
 
@@ -385,6 +407,13 @@ export class RelayReceiver {
   /** كل ربع ثانية: نضبط المسافة عن اللايف */
   private tick() {
     if (this.dead) return;
+    if (this.got) {
+      const k = `${this.got.s}:${this.got.q}`;
+      if (k !== this.sentAck) {
+        this.sentAck = k;
+        this.onAck(this.got.s, this.got.q);
+      }
+    }
     if (this.live && Date.now() - this.lastAt > 6000) return this.broken();
     const sb = this.sb;
     if (!sb?.buffered.length) return;

@@ -282,6 +282,11 @@ export class ScreenShare {
         return;
       }
       if (d.type === 'relay') return this.startRelayTo(from, d.sid, d.m);
+      if (d.type === 'ack') {
+        const r = this.relayOut.get(from);
+        if (r && r.sid === d.sid) r.ack(d.s, d.q);
+        return;
+      }
       if (d.type === 'offer') return await this.onOffer(from, d.sid, d.sdp);
       if (d.type === 'answer') {
         const l = this.out.get(from);
@@ -454,6 +459,9 @@ export class ScreenShare {
         this.relayTries = 0;
         this.d.onState?.('connected');
         this.d.onRelayPlay();
+      },
+      (s, q) => {
+        if (this.relayIn?.rx === rx) this.d.send({ t: 'rtc', to: from, d: { type: 'ack', sid, s, q } });
       }
     );
     this.relayIn = { sid, rx };

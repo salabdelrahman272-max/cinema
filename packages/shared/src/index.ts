@@ -3,7 +3,7 @@
  * أي رسالة جاية من برّه بتعدّي على parseClientMessage قبل ما تتنفذ.
  */
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export type Gender = 'm' | 'f';
 
@@ -70,7 +70,9 @@ export type RtcSignal =
   | { type: 'ice'; sid: string; c: RTCIceCandidateLike | null }
   | { type: 'bye'; sid: string }
   /** المتفرج بيطلب الشير يعدي من السيرفر، m = نوع الفيديو اللي يقدر يشغله */
-  | { type: 'relay'; sid: string; m: string };
+  | { type: 'relay'; sid: string; m: string }
+  /** المتفرج بيقول آخر قطعة وصلته (s = رقم الستريم، q = ترتيبها)، عشان اللي بيشيّر يعرف النت شايل قد إيه */
+  | { type: 'ack'; sid: string; s: number; q: number };
 
 /** أنواع الفيديو المسموحة في الشير الاحتياطي */
 export const RELAY_MIME_RE = /^video\/webm(;codecs=[a-z0-9.,]{1,40})?$/;
@@ -137,6 +139,8 @@ const isBool = (x: unknown): x is boolean => typeof x === 'boolean';
 const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 const YT_RE = /^[A-Za-z0-9_-]{11}$/;
 
+const isU32 = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0 && x <= 0xffffffff;
+
 export const isId = (x: unknown): x is string => typeof x === 'string' && ID_RE.test(x);
 
 export function cleanName(x: unknown): string {
@@ -192,6 +196,8 @@ export function parseSignal(x: unknown): RtcSignal | null {
     }
     case 'bye':
       return isId(sid) ? { type: 'bye', sid } : null;
+    case 'ack':
+      return isId(sid) && isU32(o.s) && isU32(o.q) ? { type: 'ack', sid, s: o.s, q: o.q } : null;
     case 'relay':
       return isId(sid) && typeof o.m === 'string' && RELAY_MIME_RE.test(o.m) ? { type: 'relay', sid, m: o.m } : null;
   }
