@@ -793,7 +793,8 @@ export class RoomView {
     } catch (e) {
       const n = (e as Error)?.name;
       if ((e as Error)?.message === 'unsupported') toast('الشير محتاج Chrome أو Edge على كمبيوتر.');
-      else if (n !== 'NotAllowedError' && n !== 'AbortError') toast('مش قادرين نبدأ الشير.');
+      else if (n !== 'NotAllowedError' && n !== 'AbortError') toast(`مش قادرين نبدأ الشير (${n || 'error'}).`, 7000);
+      console.warn('share start', e);
       return;
     }
     if (!s) return;

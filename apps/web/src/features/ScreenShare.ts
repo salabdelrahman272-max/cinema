@@ -75,14 +75,22 @@ export class ScreenShare {
   async start(): Promise<MediaStream | null> {
     if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('unsupported');
     const q = SHARE_QUALITY[this.d.quality()];
-    const s = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: q.fps, max: q.fps }, height: { ideal: q.h, max: q.h } },
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      // @ts-expect-error خيارات Chrome
-      selfBrowserSurface: 'exclude',
-      surfaceSwitching: 'include',
-      systemAudio: 'include'
-    });
+    let s: MediaStream;
+    try {
+      s = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: q.fps, max: q.fps }, height: { ideal: q.h, max: q.h } },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        // @ts-expect-error خيارات Chrome
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'include',
+        systemAudio: 'include'
+      });
+    } catch (e) {
+      // لو المتصفح رفض الإعدادات نفسها، نجرب أبسط طلب
+      const n = (e as Error)?.name;
+      if (n !== 'TypeError' && n !== 'OverconstrainedError' && n !== 'NotSupportedError') throw e;
+      s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    }
     this.stopSharing(false);
     this.unwatch();
     this.stream = s;
