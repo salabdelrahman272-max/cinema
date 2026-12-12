@@ -197,6 +197,8 @@ export class RelaySender {
     this.lastSent = this.sent;
     this.lastBuf = buf;
     this.lastAt = now;
+    // للتشخيص من الكونسول
+    (globalThis as { __relay?: unknown }).__relay = { tier: this.label, buf, inflight, kbps: Math.round((this.uplink * 8) / 1000), paused: this.paused };
 
     if (this.paused) {
       if (buf < DRAINED) {

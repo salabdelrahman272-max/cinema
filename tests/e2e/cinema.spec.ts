@@ -416,9 +416,31 @@ test('server share lowers its quality when the watcher has slow internet, and ke
   await b.page.evaluate(() => localStorage.setItem('cinema.shareRelay', '1'));
   await b.page.reload();
   await expect(b.page.locator('#stTxt')).toHaveText('متصلين');
+  // صورة مليانة تفاصيل متغيرة (زي فيلم) عشان تملا الخط فعلاً، مش لون واحد
+  await a.page.evaluate(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const c = document.createElement('canvas');
+      c.width = 640;
+      c.height = 360;
+      const x = c.getContext('2d')!;
+      const img = x.createImageData(640, 360);
+      const u = new Uint32Array(img.data.buffer);
+      setInterval(() => {
+        for (let i = 0; i < u.length; i += 16384) crypto.getRandomValues(u.subarray(i, i + 16384));
+        for (let i = 0; i < u.length; i++) u[i] |= 0xff000000;
+        x.putImageData(img, 0, 0);
+      }, 40);
+      return c.captureStream(25);
+    };
+  });
   await a.page.click('#shareBtn');
   await expect.poll(async () => (await shareState(b.page)).w, { timeout: 30_000 }).toBeGreaterThan(0);
-  await expect(a.page.locator('#badge')).not.toContainText('720p', { timeout: 30_000 });
+  const stats = () => a.page.evaluate(() => JSON.stringify((globalThis as { __relay?: unknown }).__relay));
+  for (let i = 0; i < 6; i++) {
+    await a.page.waitForTimeout(2500);
+    console.log('[relay] stats', await stats());
+  }
+  await expect(a.page.locator('#badge')).not.toContainText('720p', { timeout: 20_000 });
   console.log('[relay] badge', await a.page.locator('#badge').textContent());
   await b.page.waitForTimeout(5000);
   const r = await smoothness(b.page, 12_000);
