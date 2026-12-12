@@ -448,6 +448,15 @@ export class RelayReceiver {
     }
     if (this.live && Date.now() - this.lastAt > 6000) return this.broken();
     const sb = this.sb;
+    // للتشخيص في الاختبارات بس
+    (globalThis as { __relayRx?: unknown }).__relayRx = {
+      got: this.got,
+      ranges: sb?.buffered.length ?? -1,
+      end: sb?.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0,
+      t: this.video().currentTime,
+      live: this.live,
+      q: this.queue.length,
+    };
     if (!sb?.buffered.length) return;
     const v = this.video();
     const end = sb.buffered.end(sb.buffered.length - 1);

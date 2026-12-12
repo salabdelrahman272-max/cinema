@@ -447,8 +447,17 @@ test('server share lowers its quality when the watcher has slow internet, and ke
     };
   });
   await a.page.click('#shareBtn');
-  await expect.poll(async () => (await shareState(b.page)).w, { timeout: 30_000 }).toBeGreaterThan(0);
   const stats = () => a.page.evaluate(() => JSON.stringify((globalThis as { __relay?: unknown }).__relay));
+  const rx = () => b.page.evaluate(() => JSON.stringify((globalThis as { __relayRx?: unknown }).__relayRx));
+  await expect
+    .poll(
+      async () => {
+        console.log('[relay] start', await stats(), await rx());
+        return (await shareState(b.page)).w;
+      },
+      { timeout: 30_000, intervals: [2000] },
+    )
+    .toBeGreaterThan(0);
   for (let i = 0; i < 6; i++) {
     await a.page.waitForTimeout(2500);
     console.log('[relay] stats', await stats());
