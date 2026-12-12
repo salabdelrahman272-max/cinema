@@ -101,7 +101,11 @@ export class RoomView {
       onRemoteStream: s => this.onRemoteStream(s),
       onLocalEnded: () => this.stopMyShare(),
       onState: s => {
-        if (this.view === 'share' && this.sharer !== this.me) this.wait(s === 'connected' ? null : s === 'failed' || s === 'disconnected' ? 'الشير بيقطع… بنرجّعه' : null);
+        if (this.view !== 'share' || !this.sharer || this.sharer === this.me) return;
+        // الرسالة تفضل ظاهرة لحد ما الصورة توصل فعلاً، بدل شاشة سودا من غير كلام
+        if (s === 'connected') this.wait(null);
+        else if (s === 'failed' || s === 'disconnected') this.wait('الشير بيقطع… بنرجّعه');
+        else this.wait(`بنوصّل شير ${this.nameOf(this.sharer)}…`);
       },
       onGiveUp: () => this.shareGaveUp(),
       onOutState: (uid, st) => {
@@ -848,7 +852,6 @@ export class RoomView {
     v.srcObject = s;
     v.muted = false;
     v.volume = prefs.volume;
-    this.wait(null);
     v.play().catch(() => {
       v.muted = true;
       v.play().catch(() => {});
