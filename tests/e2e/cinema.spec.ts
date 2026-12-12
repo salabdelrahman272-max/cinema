@@ -443,14 +443,7 @@ test('server share lowers its quality when the watcher has slow internet, and ke
         x.arc(480 + 300 * Math.sin(f / 15), 270 + 150 * Math.cos(f / 11), 60, 0, 7);
         x.fill();
       }, 40);
-      const s = c.captureStream(25);
-      const ac = new AudioContext();
-      const osc = ac.createOscillator();
-      const d = ac.createMediaStreamDestination();
-      osc.connect(d);
-      osc.start();
-      d.stream.getAudioTracks().forEach(t => s.addTrack(t));
-      return s;
+      return c.captureStream(25);
     };
   });
   await a.page.click('#shareBtn');
