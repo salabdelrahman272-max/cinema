@@ -17,7 +17,12 @@ interface Deps {
   onState?(s: string): void;
   /** كل المحاولات فشلت */
   onGiveUp?(): void;
+  /** حالة الشير عند كل واحد بيتفرج (عند اللي بيشيّر) */
+  onOutState?(uid: string, state: string): void;
 }
+
+/** نوع مرشح ICE: host / srflx / relay */
+const candType = (c: string | undefined) => /\btyp (\w+)/.exec(c || '')?.[1] || '';
 
 /** كام مرة نطلب الشير قبل ما نستسلم، وقد إيه نستنى الاتصال وهو بيحاول */
 const MAX_TRIES = 6;
@@ -52,6 +57,9 @@ export class ScreenShare {
   private wantTries = 0;
   /** مرشحات ICE اللي وصلت قبل الـ offer نفسه */
   private early = new Map<string, RTCIceCandidateInit[]>();
+  /** للتشخيص: أنواع الطرق اللي اتجربت عند المتفرج */
+  private diagLocal = new Set<string>();
+  private diagRemote = new Set<string>();
 
   constructor(private d: Deps) {}
 
@@ -120,6 +128,7 @@ export class ScreenShare {
     pc.onicecandidate = e => this.d.send({ t: 'rtc', to: uid, d: { type: 'ice', sid: link.sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') this.tune(pc);
+      if (this.out.get(uid) === link) this.d.onOutState?.(uid, pc.connectionState);
     };
     const offer = await pc.createOffer();
     if (this.out.get(uid) !== link) return;
@@ -156,6 +165,8 @@ export class ScreenShare {
     this.unwatch();
     this.watching = sharerUid;
     this.wantTries = 0;
+    this.diagLocal.clear();
+    this.diagRemote.clear();
     this.askForStream();
   }
 
@@ -167,6 +178,17 @@ export class ScreenShare {
     this.inLink = null;
     this.watching = null;
     this.d.onRemoteStream(null);
+  }
+
+  /** ملخص قصير لأسباب الفشل: إيه اللي وصل وإيه اللي اتجرب */
+  get diagnosis() {
+    const list = (x: Set<string>) => [...x].sort().join('+') || '-';
+    return {
+      gotOffer: !!this.inLink,
+      local: list(this.diagLocal),
+      remote: list(this.diagRemote),
+      state: this.inLink ? `${this.inLink.pc.connectionState}/${this.inLink.pc.iceConnectionState}` : 'no-offer'
+    };
   }
 
   /** نجرب من الأول بعد ما المحاولات خلصت */
@@ -206,7 +228,9 @@ export class ScreenShare {
   async onSignal(from: string, d: RtcSignal) {
     try {
       if (d.type === 'want') {
-        if (this.stream) await this.offerTo(from);
+        if (!this.stream) return;
+        this.d.onOutState?.(from, 'asked');
+        await this.offerTo(from);
         return;
       }
       if (d.type === 'offer') return await this.onOffer(from, d.sid, d.sdp);
@@ -222,6 +246,7 @@ export class ScreenShare {
         const l = this.out.get(from)?.sid === d.sid ? this.out.get(from)! : this.inLink?.sid === d.sid ? this.inLink : null;
         if (!d.c) return;
         const c: RTCIceCandidateInit = { candidate: d.c.candidate, sdpMid: d.c.sdpMid ?? undefined, sdpMLineIndex: d.c.sdpMLineIndex ?? undefined };
+        if (this.watching === from) this.diagRemote.add(candType(c.candidate) || '?');
         if (!l) {
           const q = this.early.get(d.sid) ?? [];
           if (q.length < 50) q.push(c);
@@ -261,7 +286,10 @@ export class ScreenShare {
     pc.ontrack = e => {
       if (this.inLink === link) this.d.onRemoteStream(e.streams[0] || new MediaStream([e.track]));
     };
-    pc.onicecandidate = e => this.d.send({ t: 'rtc', to: from, d: { type: 'ice', sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
+    pc.onicecandidate = e => {
+      if (e.candidate) this.diagLocal.add(candType(e.candidate.candidate) || '?');
+      this.d.send({ t: 'rtc', to: from, d: { type: 'ice', sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
+    };
     let lostTimer: ReturnType<typeof setTimeout> | null = null;
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState;

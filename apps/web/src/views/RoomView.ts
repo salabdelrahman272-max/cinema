@@ -75,6 +75,8 @@ export class RoomView {
   private ice: { at: number; cfg: RTCConfiguration } | null = null;
   /** السيرفر عنده TURN ولا لأ */
   private relay = false;
+  /** حالة الشير عند كل واحد بيتفرج عليا */
+  private shareOut = new Map<string, string>();
   private lastTyping = 0;
   private typingTimer: ReturnType<typeof setTimeout> | null = null;
   private firstWelcome = true;
@@ -101,7 +103,11 @@ export class RoomView {
       onState: s => {
         if (this.view === 'share' && this.sharer !== this.me) this.wait(s === 'connected' ? null : s === 'failed' || s === 'disconnected' ? 'الشير بيقطع… بنرجّعه' : null);
       },
-      onGiveUp: () => this.shareGaveUp()
+      onGiveUp: () => this.shareGaveUp(),
+      onOutState: (uid, st) => {
+        this.shareOut.set(uid, st);
+        this.updateLatency();
+      }
     });
 
     this.browser = new SharedBrowser($('#browserHost', root), {
@@ -398,7 +404,18 @@ export class RoomView {
     const b = this.view === 'browser' ? this.browser.rtt : null;
     $('#lat', this.root).textContent = parts.filter(Boolean).join(' · ');
     $('#badge', this.root).textContent =
-      this.view === 'browser' ? (b ? `المتصفح · ${Math.round(b)}ms` : 'المتصفح المشترك') : this.view === 'share' && this.sharer === this.me ? 'انت بتشيّر' : '';
+      this.view === 'browser' ? (b ? `المتصفح · ${Math.round(b)}ms` : 'المتصفح المشترك') : this.view === 'share' && this.sharer === this.me ? this.shareBadge() : '';
+  }
+
+  /** اللي بيشيّر يشوف الشير وصل لمين */
+  private shareBadge() {
+    const parts = ['انت بتشيّر'];
+    for (const [uid, st] of this.shareOut) {
+      const n = this.nameOf(uid);
+      parts.push(st === 'connected' ? `وصل لـ${n} ✓` : st === 'failed' || st === 'disconnected' ? `موصلش لـ${n}` : st === 'closed' ? '' : `بيوصل لـ${n}…`);
+    }
+    if (parts.length === 1) parts.push('مستني التاني يفتح');
+    return parts.filter(Boolean).join(' · ');
   }
 
   private sendSync(m: ClientMessage) {
@@ -781,6 +798,7 @@ export class RoomView {
     }
     if (!s) return;
     this.iceConfig(); // نجهزها بدري
+    this.shareOut.clear();
     this.sharer = this.me;
     this.sock.send({ t: 'share', on: true });
     this.setView('share');
@@ -792,9 +810,17 @@ export class RoomView {
   private shareGaveUp() {
     if (this.view !== 'share' || !this.sharer || this.sharer === this.me) return;
     const who = this.sharer;
+    const g = this.share.diagnosis;
+    console.warn('share failed', g);
+    // سطر صغير بيقول إيه اللي حصل، عشان نعرف السبب من صورة الشاشة
+    const code = `${g.state} · ${g.local} / ${g.remote}${this.relay ? ' · turn' : ''}`;
     this.wait(null);
     this.needTap(
-      this.relay ? 'الشير مش راضي يوصل. دوس هنا نجرب تاني' : 'الشير مش راضي يوصل، غالباً الشبكة قافلة الاتصال المباشر. دوس هنا نجرب تاني',
+      (g.gotOffer
+        ? this.relay
+          ? 'الشير مش راضي يوصل. دوس هنا نجرب تاني'
+          : 'الشير مش راضي يوصل، غالباً الشبكة قافلة الاتصال المباشر. دوس هنا نجرب تاني'
+        : 'الشير مش واصل من الطرف التاني خالص. دوس هنا نجرب تاني') + '\n' + code,
       () => {
         if (this.view !== 'share' || this.sharer !== who) return;
         this.wait(`بنوصّل شير ${this.nameOf(who)}…`);
@@ -805,6 +831,7 @@ export class RoomView {
 
   private stopMyShare() {
     if (!this.share.sharing && this.sharer !== this.me) return;
+    this.shareOut.clear();
     this.share.stopSharing(true);
     this.sock.send({ t: 'share', on: false });
     if (this.sharer === this.me) this.sharer = null;

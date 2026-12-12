@@ -271,6 +271,50 @@ test('someone who joins after the share started sees it, even when their request
   await expect(b.page.locator('#tap')).not.toContainText('نجرب تاني');
 });
 
+/** بيطبع رسايل الأوضة المهمة عشان لو اختبار وقع نعرف مين بعت إيه */
+function logFrames(page: Page, who: string) {
+  page.on('websocket', ws => {
+    const show = (dir: string) => (f: { payload: string | Buffer }) => {
+      const t = String(f.payload);
+      if (/"t":"(share|focus|browser|media|welcome)"/.test(t)) console.log(`[frames] ${who} ${dir} ${t.slice(0, 160)}`);
+    };
+    ws.on('framesent', show('>'));
+    ws.on('framereceived', show('<'));
+  });
+}
+
+for (const before of ['browser', 'media'] as const) {
+  test(`screen share shows for the partner while the ${before} is open, even when the sharer switches tabs`, async ({ browser }) => {
+    const a = await user(browser);
+    const b = await user(browser);
+    logFrames(a.page, 'A');
+    logFrames(b.page, 'B');
+    const link = await createRoom(a.page, 'تعلوب');
+    await join(b.page, link, 'أرنوبة');
+    if (before === 'browser') await a.page.click('#hbBtn');
+    else {
+      await a.page.fill('#urlIn', VIDEO);
+      await a.page.press('#urlIn', 'Enter');
+    }
+    await expect(a.page.locator('#stage')).toHaveAttribute('data-view', before);
+    await expect(b.page.locator('#stage')).toHaveAttribute('data-view', before);
+
+    await a.page.click('#shareBtn');
+    // Chrome بيروح للتاب اللي اتشيّرت، فتاب الموقع بيبقى في الخلفية
+    const other = await a.ctx.newPage();
+    await other.bringToFront();
+
+    await expect(b.page.locator('#stage')).toHaveAttribute('data-view', 'share');
+    const width = () => b.page.evaluate(() => document.querySelector<HTMLVideoElement>('#shareVideo')!.videoWidth);
+    await expect.poll(width, { timeout: 20_000 }).toBeGreaterThan(0);
+    await b.page.waitForTimeout(8000);
+    await expect(b.page.locator('#stage')).toHaveAttribute('data-view', 'share');
+    await expect(a.page.locator('#stage')).toHaveAttribute('data-view', 'share');
+    await expect(a.page.locator('#shareBtn')).toHaveText('وقّف الشير');
+    expect(await width()).toBeGreaterThan(0);
+  });
+}
+
 test('shared browser: both join the same session, navigate, and close', async ({ browser, request }) => {
   const { a, b } = await pair(browser);
   await a.page.click('#hbBtn');
