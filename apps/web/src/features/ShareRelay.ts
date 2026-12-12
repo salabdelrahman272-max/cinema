@@ -43,14 +43,9 @@ export const RELAY_TIERS = [
 
 const PIECE = 256 * 1024;
 const SLICE_MS = 200;
-/** اللي اتبعت ولسه ماوصلش أكتر من كده = النت مش ملاحق: ننزل درجة */
-const SOFT = 300_000;
-/** أكتر من كده = النت واقف: نرمي الصور لحد ما يفضى */
-const HARD = 1_000_000;
-const DRAINED = 80_000;
+
 /** لو فاضي المدة دي كلها نجرب درجة أعلى */
-const UPGRADE_AFTER = 20_000;
-const CHANGE_GAP = 3000;
+const UPGRADE_AFTER = 15_000;
 
 interface SendDeps {
   sendBinary(b: Uint8Array): boolean;
@@ -83,6 +78,10 @@ export class RelaySender {
   private log: { s: number; q: number; total: number }[] = [];
   private acked = 0;
   private lastAcked = 0;
+  /** البايتات اللي الإنكودر بيطلعها فعلاً في الثانية */
+  private prod = 0;
+  /** الدرجة اللي هنرجع بيها بعد ما النت يفضى */
+  private target = 0;
   readonly mime: string;
 
   private constructor(
@@ -99,8 +98,10 @@ export class RelaySender {
     this.media = new MediaStream(src.getTracks().map(t => t.clone()));
     const top = RELAY_TIERS.findIndex(t => t.br <= maxBr);
     this.top = top < 0 ? RELAY_TIERS.length - 1 : top;
-    this.tier = Math.max(this.top, 1);
-    this.monitor = setInterval(() => this.check(), 1000);
+    // نبدأ بجودة متوسطة ونطلع لو النت شايل، أحسن ما نبدأ عالي ونقطّع
+    this.tier = Math.max(this.top, 2);
+    this.target = this.tier;
+    this.monitor = setInterval(() => this.check(), 500);
     void this.begin();
   }
 
@@ -182,7 +183,7 @@ export class RelaySender {
     this.log.splice(0, i + 1);
   }
 
-  /** كل ثانية: نقيس النت شايل قد إيه ونقرر الجودة */
+  /** كل نص ثانية: نقيس النت شايل قد إيه ونقرر الجودة */
   private check() {
     if (this.stopped) return;
     const now = Date.now();
@@ -191,45 +192,72 @@ export class RelaySender {
     const inflight = this.live ? this.sent - this.acked : 0;
     const buf = Math.max(this.d.buffered(), inflight);
     const delivered = (this.acked - this.lastAcked) / dt;
-    // القياس بيبقى حقيقي بس لما النت مزنوق وفيه حاجة مستنية
-    if (this.lastBuf > 64_000 && delivered > 0) this.uplink = this.uplink ? this.uplink * 0.6 + delivered * 0.4 : delivered;
+    const produced = (this.sent - this.lastSent) / dt;
+    const t = RELAY_TIERS[this.tier];
+    const nominal = (t.br + 128_000) / 8;
+    // الإنكودر ساعات بيطلع أكتر من المطلوب (صورة مليانة تفاصيل)، فبنحسب باللي طالع فعلاً
+    if (!this.paused && produced > 0 && now - this.lastChange > 2000) this.prod = this.prod ? this.prod * 0.6 + produced * 0.4 : produced;
+    const rate = Math.max(nominal, this.prod);
+    // سرعة التوصيل الحقيقية بتتقاس بس لما فيه حاجة مستنية
+    if (this.lastBuf > rate * 0.4 && delivered > 0) this.uplink = this.uplink ? this.uplink * 0.6 + delivered * 0.4 : delivered;
     this.lastAcked = this.acked;
     this.lastSent = this.sent;
     this.lastBuf = buf;
     this.lastAt = now;
     // للتشخيص من الكونسول
-    (globalThis as { __relay?: unknown }).__relay = { tier: this.label, buf, inflight, kbps: Math.round((this.uplink * 8) / 1000), paused: this.paused };
+    (globalThis as { __relay?: unknown }).__relay = {
+      tier: this.label,
+      buf,
+      kbps: Math.round((this.uplink * 8) / 1000),
+      out: Math.round((this.prod * 8) / 1000),
+      paused: this.paused
+    };
 
+    /** متأخرين كام ثانية عن اللي النت يقدر يوصله */
+    const behind = buf / rate;
     if (this.paused) {
-      if (buf < DRAINED) {
+      if (buf < Math.max(40_000, rate * 0.3)) {
         this.paused = false;
-        this.switchTo(this.fitTier(this.tier + 1));
+        this.switchTo(this.target);
       }
       return;
     }
-    if (buf > HARD) {
-      // النت واقف: نوقف التسجيل ونرمي اللي فات بدل ما نكومه
+    if (behind > 2 && buf > 250_000) {
+      // النت واقف: نوقف التسجيل ونرمي اللي فات بدل ما نكومه، ونرجع بجودة تناسبه
+      this.target = this.fitTier(this.tier + 1);
       this.halt();
       this.paused = true;
       this.calmSince = now;
       return;
     }
-    if (buf > SOFT) {
+    if (behind > 0.8 && buf > 100_000) {
       this.calmSince = now;
-      if (now - this.lastChange > CHANGE_GAP && this.tier < RELAY_TIERS.length - 1) this.switchTo(this.fitTier(this.tier + 1));
+      if (now - this.lastChange > 1500 && this.tier < RELAY_TIERS.length - 1) this.switchTo(this.fitTier(this.tier + 1));
       return;
     }
-    if (buf > 32_000) this.calmSince = now;
-    else if (now - this.calmSince > UPGRADE_AFTER && this.tier > this.top && now - this.lastChange > UPGRADE_AFTER) {
+    if (behind > 0.35) {
       this.calmSince = now;
-      this.switchTo(this.tier - 1);
+      return;
+    }
+    // النت مرتاح بقاله شوية: نجرب درجة أعلى لو المقاس بيقول إنها هتعدي
+    const up = this.tier - 1;
+    if (up >= this.top && now - this.calmSince > UPGRADE_AFTER && now - this.lastChange > UPGRADE_AFTER) {
+      this.calmSince = now;
+      if (!this.uplink || this.need(up) < this.uplink * 8 * 0.85) this.switchTo(up);
     }
   }
 
-  /** درجة min أو أقل، لو سرعة الرفع المقاسة مش هتشيلها */
+  /** البتريت اللي الدرجة دي هتحتاجه فعلاً (بالبت) */
+  private need(i: number) {
+    const t = RELAY_TIERS[this.tier];
+    const over = this.prod ? Math.min(2, Math.max(1, (this.prod * 8) / (t.br + 128_000))) : 1;
+    return RELAY_TIERS[i].br * over + 140_000;
+  }
+
+  /** درجة min أو أقل، لو سرعة التوصيل المقاسة مش هتشيلها */
   private fitTier(min: number) {
     let i = Math.min(min, RELAY_TIERS.length - 1);
-    if (this.uplink) while (i < RELAY_TIERS.length - 1 && RELAY_TIERS[i].br + 140_000 > this.uplink * 8 * 0.8) i++;
+    if (this.uplink) while (i < RELAY_TIERS.length - 1 && this.need(i) > this.uplink * 8 * 0.8) i++;
     return i;
   }
 
@@ -247,6 +275,8 @@ export class RelaySender {
   /** ستريم جديد بالجودة الجديدة، والمتفرج بيكمّله على نفس الفيديو */
   private switchTo(tier: number) {
     this.halt();
+    const from = RELAY_TIERS[this.tier].br + 128_000;
+    this.prod *= (RELAY_TIERS[tier].br + 128_000) / from;
     this.tier = tier;
     this.lastChange = Date.now();
     if (this.live) this.onLive(this.label);
