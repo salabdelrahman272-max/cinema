@@ -267,7 +267,8 @@ test('someone who joins after the share started sees it, even when their request
   // يفضل شغال ومفيش إعادة اتصال كل شوية
   await b.page.waitForTimeout(9000);
   expect(await width()).toBeGreaterThan(0);
-  await expect(b.page.locator('#tap')).toBeHidden();
+  // ممكن يطلب دوسة للصوت، بس مش رسالة إن الشير فشل
+  await expect(b.page.locator('#tap')).not.toContainText('نجرب تاني');
 });
 
 test('shared browser: both join the same session, navigate, and close', async ({ browser, request }) => {
