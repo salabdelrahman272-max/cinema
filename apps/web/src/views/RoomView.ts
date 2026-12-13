@@ -85,6 +85,8 @@ export class RoomView {
   constructor(private root: HTMLElement, private code: string, private key: string) {
     this.me = prefs.uid;
     root.innerHTML = this.html();
+    // لون كل واحد في الشات: تعلوب برتقاني وأرنوبة بمبي
+    $('.room', root).dataset.g = prefs.g;
 
     this.sync = new SyncEngine({
       myUid: this.me,
@@ -193,7 +195,7 @@ export class RoomView {
     return `
 <div class="room">
   <header class="top">
-    <a class="brand" href="#/" aria-label="الرئيسية"><svg aria-hidden="true"><use href="#bunny"/></svg><b>سينما تعلوب وأرنوبة</b></a>
+    <a class="brand" href="#/" aria-label="الرئيسية"><svg aria-hidden="true"><use href="#seats"/></svg><b>سينما تعلوب وأرنوبة</b></a>
     <div class="people" id="people"></div>
     <span class="pill st-wait" id="st"><span class="dot"></span><span id="stTxt">بنوصل…</span><span class="lat" id="lat"></span></span>
     <button class="btn sm" type="button" id="invite">ابعت لينك الدعوة</button>
@@ -215,11 +217,13 @@ export class RoomView {
 
       <div class="theater" id="theater">
         <div class="stage" id="stage" data-view="idle">
-          <div class="layer idle-layer"><div>
-            <svg aria-hidden="true"><use href="#bunny"/></svg>
-            <b>الشاشة جاهزة</b>
-            <span>افتحوا المتصفح المشترك وتفرجوا على أي موقع، أو حطوا لينك يوتيوب.</span>
-          </div></div>
+          <div class="layer idle-layer">
+            <div class="idle-copy">
+              <b>الشاشة جاهزة</b>
+              <span>افتحوا المتصفح المشترك وتفرجوا على أي موقع، أو حطوا لينك يوتيوب، أو اعملوا شير لتاب.</span>
+            </div>
+            <svg class="seats" aria-hidden="true"><use href="#seats"/></svg>
+          </div>
           <div class="layer" id="playerHost"></div>
           <div class="layer" id="browserHost"></div>
           <video class="layer" id="shareVideo" playsinline autoplay></video>
@@ -558,12 +562,15 @@ export class RoomView {
     const av = $('#pAv', this.root);
     av.textContent = partner ? partner.name.slice(0, 1) : '؟';
     av.classList.toggle('on', !!partner?.online);
+    av.dataset.g = partner?.g ?? '';
+    $('.room', this.root).dataset.pg = partner?.g ?? '';
     this.sync.partnerName = partner?.name ?? '';
     const people = $('#people', this.root);
     people.textContent = '';
     for (const x of list.filter(x => x.online)) {
       const s = document.createElement('span');
       s.className = 'person' + (x.uid === this.me ? ' me' : '');
+      s.dataset.g = x.g ?? '';
       s.textContent = x.uid === this.me ? 'انت' : x.name;
       people.appendChild(s);
     }
@@ -1007,6 +1014,7 @@ export class RoomView {
     const changedWho = (n && n !== prefs.name) || g !== prefs.g;
     if (n) prefs.name = n;
     prefs.g = g;
+    $('.room', r).dataset.g = g;
     prefs.preset = $<HTMLSelectElement>('#sPreset', r).value;
     prefs.region = $<HTMLSelectElement>('#sRegion', r).value;
     prefs.shareQ = $<HTMLSelectElement>('#sShare', r).value as ShareQuality;

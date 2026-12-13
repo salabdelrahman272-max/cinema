@@ -35,10 +35,13 @@ export class Landing {
   private authHtml() {
     return `
 <main class="land">
-  <section class="card">
-    <svg class="bun" aria-hidden="true"><use href="#bunny"/></svg>
-    <h1>سينما تعلوب وأرنوبة</h1>
-    <p class="sub">${this.o.invite ? 'اتعزمت على أوضة. ادخل بحسابك أو اعمل حساب في ثانية وهتدخل على طول.' : 'نتفرج سوا في نفس اللحظة، ونتكلم واحنا بنتفرج.'}</p>
+  <section class="card ticket">
+    <header class="tk-head">
+      <svg class="seats" aria-hidden="true"><use href="#seats"/></svg>
+      <h1>سينما تعلوب وأرنوبة</h1>
+      <p class="sub">${this.o.invite ? 'اتعزمت على أوضة. ادخل بحسابك أو اعمل حساب في ثانية وهتدخل على طول.' : 'نتفرج سوا في نفس اللحظة، ونتكلم واحنا بنتفرج.'}</p>
+    </header>
+    <div class="tk-stub">
     <div class="seg tabs" role="tablist">
       <input type="radio" name="mode" id="mLogin" value="login" checked><label for="mLogin">دخول</label>
       <input type="radio" name="mode" id="mSignup" value="signup"><label for="mSignup">حساب جديد</label>
@@ -60,6 +63,7 @@ export class Landing {
       <p class="tips only-signup" hidden>8 حروف على الأقل.</p>
       <button class="btn pri wide" type="submit" id="authBtn">ادخل</button>
     </form>
+    </div>
   </section>
 </main>`;
   }
@@ -119,10 +123,13 @@ export class Landing {
   private homeHtml(u: User) {
     return `
 <main class="land">
-  <section class="card">
-    <div class="who-bar"><span>أهلاً يا <b>${esc(u.name)}</b></span><button class="btn sm ghost" type="button" id="logout">خروج</button></div>
-    <svg class="bun" aria-hidden="true"><use href="#bunny"/></svg>
-    <h1>سينما تعلوب وأرنوبة</h1>
+  <section class="card ticket">
+    <header class="tk-head">
+      <div class="who-bar"><span>أهلاً يا <b>${esc(u.name)}</b></span><button class="btn sm ghost" type="button" id="logout">خروج</button></div>
+      <svg class="seats" aria-hidden="true"><use href="#seats"/></svg>
+      <h1>سينما تعلوب وأرنوبة</h1>
+    </header>
+    <div class="tk-stub">
     <div class="warn" id="health" hidden></div>
     <form id="createForm" novalidate>
       <label class="l" for="title">اسم الأوضة الجديدة</label>
@@ -133,6 +140,7 @@ export class Landing {
     <div class="join">
       <label class="l" for="invite">أو الصق لينك دعوة</label>
       <div class="row"><input class="in" id="invite" dir="ltr" placeholder="https://…#/r/…"><button class="btn" type="button" id="joinBtn">ادخل</button></div>
+    </div>
     </div>
   </section>
 </main>`;
@@ -192,11 +200,11 @@ export class Landing {
     const others = res.data.rooms.filter(x => x.owner !== me);
     const item = (x: RoomItem, own: boolean) => `
       <div class="saved-row" data-code="${x.code}">
-        <a class="btn wide room-link" href="#/r/${x.code}/${x.key}" data-code="${x.code}">${esc(x.title)}${own ? '' : ` <small>· ${esc(x.ownerName || '')}</small>`}</a>
+        <a class="room-link" href="#/r/${x.code}/${x.key}" data-code="${x.code}">${esc(x.title)}${own ? '' : ` <small>من ${esc(x.ownerName || '')}</small>`}</a>
         ${
           own
-            ? `<button class="btn icon bad del" type="button" data-code="${x.code}" data-key="${x.key}" title="امسح الأوضة نهائياً" aria-label="امسح الأوضة نهائياً">🗑</button>`
-            : `<button class="btn icon forget" type="button" data-code="${x.code}" title="شيلها من لستتي" aria-label="شيلها من لستتي">✕</button>`
+            ? `<button class="btn sm bad del" type="button" data-code="${x.code}" data-key="${x.key}" title="امسح الأوضة نهائياً" aria-label="امسح الأوضة نهائياً">امسح</button>`
+            : `<button class="btn sm ghost forget" type="button" data-code="${x.code}" title="شيلها من لستتي" aria-label="شيلها من لستتي">شيلها</button>`
         }
       </div>`;
     box.innerHTML =
@@ -221,7 +229,7 @@ export class Landing {
           setTimeout(() => {
             if (this.delArmed === code) {
               this.delArmed = '';
-              b.textContent = '🗑';
+              b.textContent = 'امسح';
             }
           }, 5000);
           return;
@@ -231,7 +239,7 @@ export class Landing {
         const res = await api(`/api/rooms/${code}/delete`, { body: { k: b.dataset.key } });
         b.disabled = false;
         if (!res.ok) {
-          b.textContent = '🗑';
+          b.textContent = 'امسح';
           return toast('ماعرفناش نمسحها، جرب تاني');
         }
         try {
