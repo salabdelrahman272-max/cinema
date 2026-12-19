@@ -169,7 +169,7 @@ export class CinemaRoom extends DurableObject<Env> {
         this.focus = 'browser';
         await this.ctx.storage.put({ browser: info, focus: this.focus });
         this.broadcast({ t: 'browser', info, by: uid });
-        return { ok: true as const, info };
+        return { ok: true as const, info, level: r.level };
       })().finally(() => {
         this.opening = null;
       });

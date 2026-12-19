@@ -781,13 +781,17 @@ export class RoomView {
           /* أوروبا هي الأقرب لمصر */
         }
       }
-      const r = await api<{ info?: BrowserInfo; error?: string; upstream?: number; detail?: string }>(`/api/rooms/${this.code}/browser`, {
+      const r = await api<{ info?: BrowserInfo; error?: string; upstream?: number; detail?: string; level?: string }>(`/api/rooms/${this.code}/browser`, {
         body: { k: this.key, uid: this.me, preset: prefs.preset, region },
         timeout: 30000
       });
       if (r.ok && r.data.info) {
         this.binfo = r.data.info;
         this.setView('browser');
+        // Hyperbeam قفل بعض الإعدادات على الحساب، فاتفتح بإعدادات أبسط
+        const lv = r.data.level;
+        if (lv && lv !== 'full')
+          toast(lv === 'quality' ? 'المتصفح اتفتح من غير مانع الإعلانات واللغة العربي (Hyperbeam قافلهم على الحساب)' : 'المتصفح اتفتح بإعدادات Hyperbeam العادية (الجودة والمنطقة مقفولين على الحساب)', 8000);
       } else toast(this.browserError(r.status, r.data), 7000);
     } finally {
       btn.disabled = false;

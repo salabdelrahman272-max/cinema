@@ -167,7 +167,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 
   if (action === 'browser' && request.method === 'POST') {
     const r = await stub.openBrowser(key, user.id, String(body?.preset ?? 'movie'), String(body?.region ?? 'EU'));
-    if (r.ok) return json({ info: r.info });
+    if (r.ok) return json({ info: r.info, level: 'level' in r ? r.level : undefined });
     const status = r.error === 'key' ? 403 : r.error === 'no_hb' ? 501 : 502;
     return json({ error: r.error, upstream: 'status' in r ? r.status : undefined, detail: 'detail' in r ? r.detail : undefined }, status);
   }
