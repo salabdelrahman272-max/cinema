@@ -231,6 +231,13 @@ test('screen share reaches the partner with audio, and stops cleanly', async ({ 
     return { a: s.getAudioTracks().length, v: s.getVideoTracks().length };
   });
   expect(tracks).toEqual({ a: 1, v: 1 });
+  // اللي بيشيّر يشوف الجودة اللي واصلة فعلاً
+  await expect(a.page.locator('#badge')).toContainText('fps', { timeout: 15_000 });
+  const codec = await b.page.evaluate(async () => {
+    const v = document.querySelector<HTMLVideoElement>('#shareVideo')!;
+    return v.videoHeight;
+  });
+  console.log('[share] badge', await a.page.locator('#badge').textContent(), 'h', codec);
 
   // أرنوبة تعمل ريفريش أثناء الشير وترجع تشوفه
   await b.page.reload();

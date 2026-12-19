@@ -46,7 +46,7 @@ const PIECE = 256 * 1024;
 const SLICE_MS = 200;
 
 /** لو فاضي المدة دي كلها نجرب درجة أعلى */
-const UPGRADE_AFTER = 15_000;
+const UPGRADE_AFTER = 20_000;
 
 interface SendDeps {
   sendBinary(b: Uint8Array): boolean;

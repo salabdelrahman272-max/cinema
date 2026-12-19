@@ -1,5 +1,6 @@
 import { newId, unpackChunk, unpackRelay, type ClientMessage, type RtcSignal } from '@cinema/shared';
 import { RelayReceiver, RelaySender, playableMime } from './ShareRelay';
+import { buildLadder, fit, step, type LadderState, type Tier } from './shareLadder';
 
 export const SHARE_QUALITY = {
   eco: { h: 480, fps: 30, br: 1_200_000 },
@@ -51,6 +52,9 @@ interface Link {
   sid: string;
   queue: RTCIceCandidateInit[];
   ready: boolean;
+  stats?: ReturnType<typeof setInterval>;
+  ladder?: Tier[];
+  lad?: LadderState;
 }
 
 /** صوت ستيريو بجودة عالية بدل صوت المكالمات العادي */
@@ -58,6 +62,39 @@ const stereo = (sdp: string) =>
   sdp.replace(/a=fmtp:(\d+) ([^\r\n]*useinbandfec=1[^\r\n]*)/g, (m, pt, rest) =>
     rest.includes('stereo=1') ? m : `a=fmtp:${pt} ${rest};stereo=1;sprop-stereo=1;maxaveragebitrate=192000`
   );
+
+/** نخلي الصورة تبدأ بسرعة معقولة بدل ما تبدأ واطية وتطلع بالراحة (Chrome بس) */
+export const startRate = (sdp: string, kbps: number) =>
+  sdp.replace(/a=rtpmap:(\d+) (VP9|VP8|H264|AV1)\/90000/g, (m, pt) => {
+    const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    return re.test(sdp) ? m : `${m}\r\na=fmtp:${pt} x-google-start-bitrate=${kbps}`;
+  }).replace(/a=fmtp:(\d+) ([^\r\n]*)/g, (m, pt, rest) => {
+    if (rest.includes('x-google-start-bitrate') || /apt=|minptime|useinbandfec/.test(rest)) return m;
+    return new RegExp(`a=rtpmap:${pt} (VP9|VP8|H264|AV1)/90000`).test(sdp) ? `${m};x-google-start-bitrate=${kbps}` : m;
+  });
+
+/** VP9 الأول: نفس السرعة بتدي صورة أنضف من VP8 بكتير. لو الطرف التاني مش بيدعمه بيرجع لـ VP8 لوحده */
+function preferCodecs(pc: RTCPeerConnection) {
+  const caps = RTCRtpSender.getCapabilities?.('video')?.codecs;
+  if (!caps) return;
+  const rank = (c: { mimeType: string; sdpFmtpLine?: string }) => {
+    const m = c.mimeType.toLowerCase();
+    if (m === 'video/vp9') return /profile-id=(1|2|3)/.test(c.sdpFmtpLine || '') ? 5 : 0;
+    if (m === 'video/vp8') return 1;
+    if (m === 'video/h264') return 2;
+    if (m === 'video/av1') return 3;
+    return 4; // rtx / red / ulpfec
+  };
+  const sorted = [...caps].sort((a, b) => rank(a) - rank(b));
+  for (const t of pc.getTransceivers()) {
+    if (t.sender.track?.kind !== 'video' || !t.setCodecPreferences) continue;
+    try {
+      t.setCodecPreferences(sorted);
+    } catch {
+      /* */
+    }
+  }
+}
 
 /**
  * شير الشاشة بـ WebRTC. الإشارات بتعدي من السيرفر بتاعنا،
@@ -157,17 +194,121 @@ export class ScreenShare {
     const link: Link = { pc, sid: newId(), queue: [], ready: false };
     this.out.set(uid, link);
     s.getTracks().forEach(t => pc.addTrack(t, s));
+    preferCodecs(pc);
     this.tune(pc);
+    // نبدأ بمستوى يناسب سرعة البداية، ونطلع لو الخط شايل
+    const q = SHARE_QUALITY[this.d.quality()];
+    link.ladder = buildLadder({ h: q.h, fps: q.fps });
+    link.lad = { i: fit(link.ladder, 1500), down: 0, up: 0, lastDown: -1e9 };
+    this.applyTier(link);
     pc.onicecandidate = e => this.d.send({ t: 'rtc', to: uid, d: { type: 'ice', sid: link.sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') this.tune(pc);
+      if (pc.connectionState === 'connected') {
+        this.tune(pc);
+        this.applyTier(link);
+      }
       if (this.out.get(uid) === link) this.d.onOutState?.(uid, pc.connectionState);
+      if (pc.connectionState === 'connected') this.watchStats(uid, link);
     };
     const offer = await pc.createOffer();
     if (this.out.get(uid) !== link) return;
     await pc.setLocalDescription({ type: 'offer', sdp: stereo(offer.sdp || '') });
     if (this.out.get(uid) !== link) return;
     this.d.send({ t: 'rtc', to: uid, d: { type: 'offer', sid: link.sid, sdp: pc.localDescription?.sdp || '' } });
+  }
+
+  /** كل 2 ثانية: الجودة اللي واصلة فعلاً، وإيه اللي مقللها */
+  private watchStats(uid: string, link: Link) {
+    if (link.stats) return;
+    let last = 0;
+    let lastAt = 0;
+    let lastLost = 0;
+    let lastGot = 0;
+    link.stats = setInterval(async () => {
+      if (this.out.get(uid) !== link || link.pc.connectionState === 'closed') {
+        clearInterval(link.stats);
+        return;
+      }
+      if (link.pc.connectionState !== 'connected') return;
+      try {
+        const r = await link.pc.getStats();
+        let h = 0;
+        let fps = 0;
+        let bytes = 0;
+        let limit = '';
+        let pair = '';
+        let remote = '';
+        let lost = 0;
+        let got = 0;
+        let frac = 0;
+        const cands = new Map<string, { t: string; proto: string }>();
+        r.forEach(v => {
+          if (v.type === 'outbound-rtp' && v.kind === 'video') {
+            h = Math.max(h, v.frameHeight || 0);
+            fps = Math.max(fps, Math.round(v.framesPerSecond || 0));
+            bytes += v.bytesSent || 0;
+            if (v.qualityLimitationReason && v.qualityLimitationReason !== 'none') limit = v.qualityLimitationReason;
+          }
+          if (v.type === 'transport' && v.selectedCandidatePairId) pair = v.selectedCandidatePairId;
+          if (v.type === 'remote-candidate' || v.type === 'local-candidate')
+            cands.set(v.id, { t: v.candidateType, proto: v.relayProtocol || v.protocol || '' });
+          if (v.type === 'remote-inbound-rtp' && v.kind === 'video') {
+            lost = v.packetsLost || 0;
+            got = (v.packetsReceived as number | undefined) ?? 0;
+            frac = v.fractionLost || 0;
+          }
+        });
+        const p = pair
+          ? (r.get(pair) as { remoteCandidateId?: string; localCandidateId?: string; availableOutgoingBitrate?: number } | undefined)
+          : undefined;
+        let proto = '';
+        if (p) {
+          const lc = cands.get(p.localCandidateId || '');
+          const rc = cands.get(p.remoteCandidateId || '');
+          remote = lc?.t === 'relay' || rc?.t === 'relay' ? 'turn' : 'p2p';
+          proto = lc?.proto || '';
+        }
+        const now = performance.now();
+        const kbps = lastAt ? Math.round(((bytes - last) * 8) / (now - lastAt)) : 0;
+        // الفقد في آخر 2 ثانية بس
+        const dl = lost - lastLost;
+        const dg = got - lastGot;
+        const loss = got && dg + dl > 0 ? Math.max(0, dl) / (dg + dl) : frac;
+        last = bytes;
+        lastAt = now;
+        lastLost = lost;
+        lastGot = got;
+        if (!h || !kbps) return;
+        const avail = Math.round((p?.availableOutgoingBitrate || 0) / 1000);
+        if (link.ladder && link.lad && avail) {
+          const before = link.lad.i;
+          link.lad = step(link.ladder, link.lad, avail, loss, Date.now());
+          if (link.lad.i !== before) this.applyTier(link);
+        }
+        this.d.onOutState?.(uid, `ok:${h}|${fps}|${kbps}|${limit}|${remote}|${avail}|${Math.round(loss * 100)}|${proto}`);
+      } catch {
+        /* */
+      }
+    }, 2000);
+  }
+
+  /** نطبق مستوى السلم: نصغّر الصورة ونقلل الفريمات من عند المصدر، فالجودة تفضل ثابتة بدل ما تتهز */
+  private applyTier(link: Link) {
+    const t = link.ladder?.[link.lad?.i ?? 0];
+    if (!t) return;
+    for (const sender of link.pc.getSenders()) {
+      if (sender.track?.kind !== 'video') continue;
+      try {
+        const p = sender.getParameters();
+        if (!p.encodings?.length) continue;
+        const srcH = sender.track.getSettings().height || t.h;
+        p.encodings[0].scaleResolutionDownBy = Math.max(1, srcH / t.h);
+        p.encodings[0].maxFramerate = t.fps;
+        sender.setParameters(p).catch(() => {});
+      } catch {
+        /* */
+      }
+    }
   }
 
   private tune(pc: RTCPeerConnection) {
@@ -181,7 +322,9 @@ export class ScreenShare {
           p.encodings[0].maxBitrate = q.br;
           p.encodings[0].maxFramerate = q.fps;
           (p.encodings[0] as RTCRtpEncodingParameters & { networkPriority?: string }).networkPriority = 'high';
-          (p as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+          // 'balanced': لما النت يضيق ننزل شوية في الاتنين، بدل ما الصورة كلها تبقى مشوشة عشان السلاسة
+          (p as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
+            this.d.quality() === 'smooth' ? 'maintain-framerate' : 'balanced';
         } else {
           p.encodings[0].maxBitrate = 192_000;
         }
@@ -291,7 +434,7 @@ export class ScreenShare {
       if (d.type === 'answer') {
         const l = this.out.get(from);
         if (!l || l.sid !== d.sid) return;
-        await l.pc.setRemoteDescription({ type: 'answer', sdp: d.sdp });
+        await l.pc.setRemoteDescription({ type: 'answer', sdp: startRate(d.sdp, 1500) });
         l.ready = true;
         for (const c of l.queue.splice(0)) await l.pc.addIceCandidate(c).catch(() => {});
         return;
@@ -350,7 +493,7 @@ export class ScreenShare {
     pc.ontrack = e => {
       // مخزن صغير عند المتفرج يمتص تقطيع النت (Chrome)
       try {
-        (e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = 250;
+        (e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = 800;
       } catch {
         /* */
       }
