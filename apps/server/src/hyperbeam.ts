@@ -32,14 +32,17 @@ export async function hbCreate(env: Env, tag: string, preset: BrowserPreset, reg
   };
   if (env.HB_PROFILE_ID) body.profile = { load: env.HB_PROFILE_ID, save: env.HB_PROFILE_ID };
 
-  let r: Response;
-  try {
-    r = await fetch(base(env) + '/v0/vm', { method: 'POST', headers: headers(env), body: JSON.stringify(body) });
-  } catch {
-    return { ok: false, status: 0, error: 'network' };
+  let res = await post(env, body);
+  // لو Hyperbeam رفض الطلب نفسه، نجرب مرة بطلب أبسط (الجودة والمنطقة بس)
+  if (!res.ok && res.status === 400) {
+    const { width, height, fps, quality } = PRESETS[preset];
+    const minimal = { region: body.region, width, height, fps, quality };
+    const second = await post(env, minimal);
+    console.warn('hyperbeam 400', res.text, '| minimal:', second.ok ? 'ok' : second.status + ' ' + second.text);
+    res = second.ok ? second : res;
   }
-  const text = await r.text();
-  if (!r.ok) return { ok: false, status: r.status, error: text.slice(0, 200) };
+  if (!res.ok) return { ok: false, status: res.status, error: res.text };
+  const text = res.text;
   let d: { session_id?: string; embed_url?: string; admin_token?: string };
   try {
     d = JSON.parse(text);
@@ -50,6 +53,17 @@ export async function hbCreate(env: Env, tag: string, preset: BrowserPreset, reg
     return { ok: false, status: 502, error: 'bad_response' };
   }
   return { ok: true, sid: d.session_id, embedUrl: d.embed_url, adminToken: d.admin_token ?? null };
+}
+
+/** طلب فتح متصفح؛ بيرجع نص الرد كله (أو أول 200 حرف لو غلط) */
+async function post(env: Env, body: Record<string, unknown>): Promise<{ ok: boolean; status: number; text: string }> {
+  try {
+    const r = await fetch(base(env) + '/v0/vm', { method: 'POST', headers: headers(env), body: JSON.stringify(body) });
+    const text = await r.text();
+    return { ok: r.ok, status: r.status, text: r.ok ? text : text.slice(0, 200) };
+  } catch {
+    return { ok: false, status: 0, text: 'network' };
+  }
 }
 
 /** true = شغالة، false = خلصت، null = مش عارفين (نعتبرها شغالة) */

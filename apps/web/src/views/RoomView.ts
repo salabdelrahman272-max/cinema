@@ -53,6 +53,19 @@ const SHARE_LABEL: Record<ShareQuality, string> = {
   fhd: 'عالي — 1080p'
 };
 
+/** نطلع رسالة Hyperbeam من الرد (JSON أو نص) ونقصّرها */
+function hbReason(detail?: string) {
+  if (!detail || detail === 'network') return '';
+  let t = detail;
+  try {
+    const j = JSON.parse(detail) as { message?: string; error?: string; code?: string };
+    t = j.message || j.error || j.code || detail;
+  } catch {
+    /* نص عادي */
+  }
+  return String(t).replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
 export class RoomView {
   private dis = new Disposer();
   private clock = new Clock();
@@ -768,7 +781,7 @@ export class RoomView {
           /* أوروبا هي الأقرب لمصر */
         }
       }
-      const r = await api<{ info?: BrowserInfo; error?: string; upstream?: number }>(`/api/rooms/${this.code}/browser`, {
+      const r = await api<{ info?: BrowserInfo; error?: string; upstream?: number; detail?: string }>(`/api/rooms/${this.code}/browser`, {
         body: { k: this.key, uid: this.me, preset: prefs.preset, region },
         timeout: 30000
       });
@@ -782,13 +795,15 @@ export class RoomView {
     }
   }
 
-  private browserError(status: number, d: { error?: string; upstream?: number }) {
+  private browserError(status: number, d: { error?: string; upstream?: number; detail?: string }) {
     if (status === 0) return 'مش قادرين نوصل للسيرفر. اتأكد من النت.';
     if (status === 501) return 'المتصفح المشترك لسه متظبطش على السيرفر (HB_API_KEY).';
     if (d.upstream === 401 || d.upstream === 403) return 'مفتاح Hyperbeam اللي على السيرفر غلط.';
     if (d.upstream === 402) return 'الدقايق المجانية بتاعة Hyperbeam خلصت الشهر ده.';
     if (d.upstream === 429) return 'Hyperbeam مضغوط دلوقتي، جرب كمان دقيقة.';
-    return 'Hyperbeam مش راضي يفتح المتصفح دلوقتي. جرب تاني.';
+    // سبب الرفض زي ما Hyperbeam كتبه، عشان نعرف المشكلة فين
+    const why = hbReason(d.detail);
+    return why ? `Hyperbeam رفض يفتح المتصفح (${d.upstream ?? status}): ${why}` : 'Hyperbeam مش راضي يفتح المتصفح دلوقتي. جرب تاني.';
   }
 
   private async closeBrowser() {

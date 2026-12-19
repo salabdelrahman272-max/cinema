@@ -155,7 +155,7 @@ export class CinemaRoom extends DurableObject<Env> {
     if (!this.opening) {
       this.opening = (async () => {
         const r = await hbCreate(this.env, 'cinema-' + this.meta!.code, p, region);
-        if (!r.ok) return { ok: false as const, error: 'hyperbeam', status: r.status };
+        if (!r.ok) return { ok: false as const, error: 'hyperbeam', status: r.status, detail: r.error };
         const info: BrowserInfo = {
           sid: r.sid,
           embedUrl: r.embedUrl,
