@@ -53,6 +53,22 @@ const SHARE_LABEL: Record<ShareQuality, string> = {
   fhd: 'عالي — 1080p'
 };
 
+/** أسامي إعدادات Hyperbeam بالعربي */
+const HB_NAMES: Record<string, string> = {
+  locale: 'اللغة العربي',
+  adblock: 'مانع الإعلانات',
+  search_engine: 'بحث جوجل',
+  dark: 'الوضع الغامق',
+  start_url: 'فتح يوتيوب في الأول',
+  tag: 'ربط المتصفح بالأوضة',
+  profile: 'حفظ تسجيل الدخول',
+  timeout: 'القفل التلقائي',
+  region: 'السيرفر الأقرب',
+  quality: 'وضع الجودة',
+  fps: 'عدد الفريمات',
+  size: 'دقة الصورة'
+};
+
 /** نطلع رسالة Hyperbeam من الرد (JSON أو نص) ونقصّرها */
 function hbReason(detail?: string) {
   if (!detail || detail === 'network') return '';
@@ -781,17 +797,16 @@ export class RoomView {
           /* أوروبا هي الأقرب لمصر */
         }
       }
-      const r = await api<{ info?: BrowserInfo; error?: string; upstream?: number; detail?: string; level?: string }>(`/api/rooms/${this.code}/browser`, {
+      const r = await api<{ info?: BrowserInfo; error?: string; upstream?: number; detail?: string; dropped?: string[] }>(`/api/rooms/${this.code}/browser`, {
         body: { k: this.key, uid: this.me, preset: prefs.preset, region },
         timeout: 30000
       });
       if (r.ok && r.data.info) {
         this.binfo = r.data.info;
         this.setView('browser');
-        // Hyperbeam قفل بعض الإعدادات على الحساب، فاتفتح بإعدادات أبسط
-        const lv = r.data.level;
-        if (lv && lv !== 'full')
-          toast(lv === 'quality' ? 'المتصفح اتفتح من غير مانع الإعلانات واللغة العربي (Hyperbeam قافلهم على الحساب)' : 'المتصفح اتفتح بإعدادات Hyperbeam العادية (الجودة والمنطقة مقفولين على الحساب)', 8000);
+        // Hyperbeam قفل إعداد على الحساب، فاتفتح من غيره
+        const gone = (r.data.dropped ?? []).map(f => HB_NAMES[f] ?? f);
+        if (gone.length) toast(`المتصفح اتفتح من غير: ${gone.join('، ')} (Hyperbeam قافلها على الحساب)`, 9000);
       } else toast(this.browserError(r.status, r.data), 7000);
     } finally {
       btn.disabled = false;

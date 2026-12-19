@@ -14,7 +14,7 @@ const base = (env: Env) => (env.HB_API_BASE || 'https://engine.hyperbeam.com').r
 const headers = (env: Env) => ({ Authorization: 'Bearer ' + env.HB_API_KEY, 'Content-Type': 'application/json' });
 
 export type HbCreateResult =
-  | { ok: true; sid: string; embedUrl: string; adminToken: string | null; level: string }
+  | { ok: true; sid: string; embedUrl: string; adminToken: string | null; dropped: string[] }
   | { ok: false; status: number; error: string };
 
 export async function hbCreate(env: Env, tag: string, preset: BrowserPreset, region: string): Promise<HbCreateResult> {
@@ -33,27 +33,37 @@ export async function hbCreate(env: Env, tag: string, preset: BrowserPreset, reg
   if (env.HB_PROFILE_ID) body.profile = { load: env.HB_PROFILE_ID, save: env.HB_PROFILE_ID };
 
   let res = await post(env, body);
-  let level = 'full';
-  // لو Hyperbeam رفض (ميزة مقفولة على الحساب)، ننزل خطوة خطوة لحد أبسط طلب ممكن
+  const dropped: string[] = [];
+  // لو Hyperbeam رفض (ميزة مقفولة على الحساب)، نشيل إعداد واحد بس كل مرة لحد ما نلاقي اللي مقفول،
+  // عشان باقي الإعدادات تفضل زي ما هي
   if (!res.ok && res.status === 400) {
-    const { width, height, fps, quality } = PRESETS[preset];
-    const tries: [string, Record<string, unknown>][] = [
-      ['quality', { region: body.region, width, height, fps, quality, timeout: body.timeout }],
-      ['timeout', { timeout: body.timeout }],
-      ['bare', {}]
-    ];
     const first = res;
-    for (const [name, b] of tries) {
-      const r2 = await post(env, b);
-      console.warn('hyperbeam fallback', name, r2.ok ? 'ok' : r2.status + ' ' + r2.text);
+    for (const f of HB_FIELDS) {
+      const r2 = await post(env, without(body, [f]));
       if (r2.ok) {
         res = r2;
-        level = name;
+        dropped.push(f);
         break;
       }
       if (r2.status !== 400) break;
     }
-    if (!res.ok) res = first;
+    // لو أكتر من إعداد مقفول: نشيلهم واحد ورا التاني لحد ما يقبل
+    if (!res.ok) {
+      for (const f of HB_FIELDS) {
+        dropped.push(f);
+        const r2 = await post(env, without(body, dropped));
+        if (r2.ok) {
+          res = r2;
+          break;
+        }
+        if (r2.status !== 400) break;
+      }
+    }
+    console.warn('hyperbeam dropped', res.ok ? dropped.join(',') : 'none worked', '| first:', first.text);
+    if (!res.ok) {
+      res = first;
+      dropped.length = 0;
+    }
   }
   if (!res.ok) return { ok: false, status: res.status, error: res.text };
   const text = res.text;
@@ -66,7 +76,21 @@ export async function hbCreate(env: Env, tag: string, preset: BrowserPreset, reg
   if (!d.session_id || !d.embed_url || !/^https:\/\/[a-z0-9-]+\.hyperbeam\.com\//i.test(d.embed_url)) {
     return { ok: false, status: 502, error: 'bad_response' };
   }
-  return { ok: true, sid: d.session_id, embedUrl: d.embed_url, adminToken: d.admin_token ?? null, level };
+  return { ok: true, sid: d.session_id, embedUrl: d.embed_url, adminToken: d.admin_token ?? null, dropped };
+}
+
+/** الإعدادات اللي ممكن نشيلها لو Hyperbeam قفل حاجة، بالترتيب من الأقل أهمية للجودة */
+export const HB_FIELDS = ['locale', 'adblock', 'search_engine', 'dark', 'start_url', 'tag', 'profile', 'timeout', 'region', 'quality', 'fps', 'size'] as const;
+
+export function without(body: Record<string, unknown>, drop: readonly string[]) {
+  const b = { ...body };
+  for (const f of drop) {
+    if (f === 'size') {
+      delete b.width;
+      delete b.height;
+    } else delete b[f];
+  }
+  return b;
 }
 
 /** طلب فتح متصفح؛ بيرجع نص الرد كله (أو أول 200 حرف لو غلط) */
