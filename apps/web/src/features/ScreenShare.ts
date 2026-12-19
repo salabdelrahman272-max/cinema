@@ -51,6 +51,7 @@ interface Link {
   sid: string;
   queue: RTCIceCandidateInit[];
   ready: boolean;
+  stats?: ReturnType<typeof setInterval>;
 }
 
 /** صوت ستيريو بجودة عالية بدل صوت المكالمات العادي */
@@ -58,6 +59,39 @@ const stereo = (sdp: string) =>
   sdp.replace(/a=fmtp:(\d+) ([^\r\n]*useinbandfec=1[^\r\n]*)/g, (m, pt, rest) =>
     rest.includes('stereo=1') ? m : `a=fmtp:${pt} ${rest};stereo=1;sprop-stereo=1;maxaveragebitrate=192000`
   );
+
+/** نخلي الصورة تبدأ بسرعة معقولة بدل ما تبدأ واطية وتطلع بالراحة (Chrome بس) */
+export const startRate = (sdp: string, kbps: number) =>
+  sdp.replace(/a=rtpmap:(\d+) (VP9|VP8|H264|AV1)\/90000/g, (m, pt) => {
+    const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    return re.test(sdp) ? m : `${m}\r\na=fmtp:${pt} x-google-start-bitrate=${kbps}`;
+  }).replace(/a=fmtp:(\d+) ([^\r\n]*)/g, (m, pt, rest) => {
+    if (rest.includes('x-google-start-bitrate') || /apt=|minptime|useinbandfec/.test(rest)) return m;
+    return new RegExp(`a=rtpmap:${pt} (VP9|VP8|H264|AV1)/90000`).test(sdp) ? `${m};x-google-start-bitrate=${kbps}` : m;
+  });
+
+/** VP9 الأول: نفس السرعة بتدي صورة أنضف من VP8 بكتير. لو الطرف التاني مش بيدعمه بيرجع لـ VP8 لوحده */
+function preferCodecs(pc: RTCPeerConnection) {
+  const caps = RTCRtpSender.getCapabilities?.('video')?.codecs;
+  if (!caps) return;
+  const rank = (c: { mimeType: string; sdpFmtpLine?: string }) => {
+    const m = c.mimeType.toLowerCase();
+    if (m === 'video/vp9') return /profile-id=(1|2|3)/.test(c.sdpFmtpLine || '') ? 5 : 0;
+    if (m === 'video/vp8') return 1;
+    if (m === 'video/h264') return 2;
+    if (m === 'video/av1') return 3;
+    return 4; // rtx / red / ulpfec
+  };
+  const sorted = [...caps].sort((a, b) => rank(a) - rank(b));
+  for (const t of pc.getTransceivers()) {
+    if (t.sender.track?.kind !== 'video' || !t.setCodecPreferences) continue;
+    try {
+      t.setCodecPreferences(sorted);
+    } catch {
+      /* */
+    }
+  }
+}
 
 /**
  * شير الشاشة بـ WebRTC. الإشارات بتعدي من السيرفر بتاعنا،
@@ -157,17 +191,63 @@ export class ScreenShare {
     const link: Link = { pc, sid: newId(), queue: [], ready: false };
     this.out.set(uid, link);
     s.getTracks().forEach(t => pc.addTrack(t, s));
+    preferCodecs(pc);
     this.tune(pc);
     pc.onicecandidate = e => this.d.send({ t: 'rtc', to: uid, d: { type: 'ice', sid: link.sid, c: e.candidate ? e.candidate.toJSON() as never : null } });
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') this.tune(pc);
       if (this.out.get(uid) === link) this.d.onOutState?.(uid, pc.connectionState);
+      if (pc.connectionState === 'connected') this.watchStats(uid, link);
     };
     const offer = await pc.createOffer();
     if (this.out.get(uid) !== link) return;
     await pc.setLocalDescription({ type: 'offer', sdp: stereo(offer.sdp || '') });
     if (this.out.get(uid) !== link) return;
     this.d.send({ t: 'rtc', to: uid, d: { type: 'offer', sid: link.sid, sdp: pc.localDescription?.sdp || '' } });
+  }
+
+  /** كل 2 ثانية: الجودة اللي واصلة فعلاً، وإيه اللي مقللها */
+  private watchStats(uid: string, link: Link) {
+    if (link.stats) return;
+    let last = 0;
+    let lastAt = 0;
+    link.stats = setInterval(async () => {
+      if (this.out.get(uid) !== link || link.pc.connectionState === 'closed') {
+        clearInterval(link.stats);
+        return;
+      }
+      if (link.pc.connectionState !== 'connected') return;
+      try {
+        const r = await link.pc.getStats();
+        let h = 0;
+        let fps = 0;
+        let bytes = 0;
+        let limit = '';
+        let pair = '';
+        let remote = '';
+        const cands = new Map<string, string>();
+        r.forEach(v => {
+          if (v.type === 'outbound-rtp' && v.kind === 'video') {
+            h = Math.max(h, v.frameHeight || 0);
+            fps = Math.max(fps, Math.round(v.framesPerSecond || 0));
+            bytes += v.bytesSent || 0;
+            if (v.qualityLimitationReason && v.qualityLimitationReason !== 'none') limit = v.qualityLimitationReason;
+          }
+          if (v.type === 'transport' && v.selectedCandidatePairId) pair = v.selectedCandidatePairId;
+          if (v.type === 'remote-candidate' || v.type === 'local-candidate') cands.set(v.id, v.candidateType);
+        });
+        const p = pair ? (r.get(pair) as { remoteCandidateId?: string; localCandidateId?: string } | undefined) : undefined;
+        if (p) remote = cands.get(p.localCandidateId || '') === 'relay' || cands.get(p.remoteCandidateId || '') === 'relay' ? 'turn' : 'p2p';
+        const now = performance.now();
+        const kbps = lastAt ? Math.round(((bytes - last) * 8) / (now - lastAt)) : 0;
+        last = bytes;
+        lastAt = now;
+        if (!h || !kbps) return;
+        this.d.onOutState?.(uid, `ok:${h}|${fps}|${kbps}|${limit}|${remote}`);
+      } catch {
+        /* */
+      }
+    }, 2000);
   }
 
   private tune(pc: RTCPeerConnection) {
@@ -181,7 +261,9 @@ export class ScreenShare {
           p.encodings[0].maxBitrate = q.br;
           p.encodings[0].maxFramerate = q.fps;
           (p.encodings[0] as RTCRtpEncodingParameters & { networkPriority?: string }).networkPriority = 'high';
-          (p as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+          // 'balanced': لما النت يضيق ننزل شوية في الاتنين، بدل ما الصورة كلها تبقى مشوشة عشان السلاسة
+          (p as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
+            this.d.quality() === 'smooth' ? 'maintain-framerate' : 'balanced';
         } else {
           p.encodings[0].maxBitrate = 192_000;
         }
@@ -291,7 +373,7 @@ export class ScreenShare {
       if (d.type === 'answer') {
         const l = this.out.get(from);
         if (!l || l.sid !== d.sid) return;
-        await l.pc.setRemoteDescription({ type: 'answer', sdp: d.sdp });
+        await l.pc.setRemoteDescription({ type: 'answer', sdp: startRate(d.sdp, 1500) });
         l.ready = true;
         for (const c of l.queue.splice(0)) await l.pc.addIceCandidate(c).catch(() => {});
         return;
