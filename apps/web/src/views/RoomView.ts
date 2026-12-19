@@ -431,9 +431,19 @@ export class RoomView {
 
   /** الجودة اللي واصلة فعلاً: 720p · 30fps · 2.4Mbps، وإيه اللي مقللها لو فيه */
   private outQuality(v: string) {
-    const [h, fps, kbps, limit, path] = v.split('|');
-    const why = limit === 'bandwidth' ? 'مقفولة على سرعة الرفع عندك' : limit === 'cpu' ? 'الجهاز مش ملاحق' : '';
-    return [`${h}p`, `${fps}fps`, `${(+kbps / 1000).toFixed(1)}Mbps`, path === 'turn' ? 'TURN' : path === 'p2p' ? 'مباشر' : '', why].filter(Boolean).join(' · ');
+    const [h, fps, kbps, limit, path, avail, loss, proto] = v.split('|');
+    const why = limit === 'bandwidth' ? 'محدودة بسرعة النت' : limit === 'cpu' ? 'الجهاز مش ملاحق' : '';
+    return [
+      `${h}p`,
+      `${fps}fps`,
+      `${(+kbps / 1000).toFixed(1)}Mbps`,
+      +avail ? `الخط شايل ${(+avail / 1000).toFixed(1)}Mbps` : '',
+      +loss ? `فقد ${loss}%` : '',
+      (path === 'turn' ? 'TURN' : path === 'p2p' ? 'مباشر' : '') + (proto ? `/${proto}` : ''),
+      why
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   /** اللي بيشيّر يشوف الشير وصل لمين */
